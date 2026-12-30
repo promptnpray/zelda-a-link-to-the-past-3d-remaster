@@ -24,6 +24,7 @@ typedef struct Hd2dPrefs {
   int angle;        // of the camera, in degrees more than the usual 41
   int game_language;  // see language.h, -1: nothing chosen yet
   int effects_off;  // a bit for each part of the effects, see hd2d.h
+  int look;         // of the 3D view: 1 toy world, 2 fine pixels, see styles.h
 } Hd2dPrefs;
 enum { kHd2dAngle_Usual = 41, kHd2dAngle_Least = 30, kHd2dAngle_Most = 55 };
 extern Hd2dPrefs g_hd2d_prefs;

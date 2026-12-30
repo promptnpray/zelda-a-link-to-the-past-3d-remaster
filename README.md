@@ -155,6 +155,7 @@ The filters are off by default. The "Before" pictures are the original 2D view w
 - Ambient sound: wind, water, birds, crickets, echo in caves and dungeons
 - Quick item switching, controller rumble, support for MSU-1 music
 - A tube television (CRT) with curved glass and glowing dots, and picture filters like those of classic emulators
+- Two more [looks](#picture-filters) for the 3D view: a toy world and fine pixels
 - Settings menu inside the game, in English and German
 - The story in [your language](#other-languages), taken from your own copy in that language
 
@@ -278,6 +279,7 @@ Under **Esc → Picture filters**. The menu shrinks to a small bar at the edge t
 
 | Filter | Choices | What it does |
 | --- | --- | --- |
+| **Look of the 3D view** | As always, Toy world, Fine pixels | *Toy world*: smooth and moulded, like a small model below a lens. *Fine pixels*: every pixel keeps its place but has a slope and takes light |
 | **Smoothing** | see below | Makes the edges of the pixel art smoother |
 | **TV signal** | Composite, S-Video, RGB, Monochrome | The cable between console and television, see below |
 | **Tube (CRT)** | Flat, Curved, Very curved | The screen of an old tube television, see below |
@@ -287,7 +289,7 @@ Under **Esc → Picture filters**. The menu shrinks to a small bar at the edge t
 | **Grayscale** | on, off | Takes all colour out of the picture |
 | **TV: Saturation, Hue, Contrast, Brightness, Sharpness** | -10 to +10 | The knobs of the television. They only work while *TV signal* is on. **Enter** sets one back to 0 |
 | **3D resolution** | 100%, 75%, 50% | How finely the 3D world is drawn. Less is faster but softer |
-| **Reset filters** | | Turns all filters off and sets the 3D resolution back to 100% |
+| **Reset filters** | | Turns all filters and looks off and sets the 3D resolution back to 100% |
 
 ### Tube (CRT)
 

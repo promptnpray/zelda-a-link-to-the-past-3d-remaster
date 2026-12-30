@@ -22,6 +22,8 @@ Das ist eine inoffizielle Fan-Mod auf Basis von [snesrev/zelda3](https://github.
 
 **Bildfilter:** unter **Esc → Bildfilter** gibt es Glättung (2xSaI, Super Eagle, HQ2X bis HQ4X …), eine Röhre (CRT) mit gewölbtem Glas und Punktmuster, TV-Signal, Scanlines und Graustufen, in 3D und 2D. Bei der Röhre lassen sich Wölbung, Format (ganzes Bild oder 4:3) und Punktmuster (kräftig oder fein) wählen. Wie im Kinderzimmer: stark gewölbt, 4:3, TV-Signal „Composite“.
 
+**Stil der 3D-Ansicht:** ebenfalls unter **Esc → Bildfilter**. *Spielzeugwelt* ist glatt und geformt wie ein kleines Modell, bei *Feine Pixel* bekommt jeder Pixel Licht. Am Anfang aus.
+
 **Deutsche Texte:** Das Spiel selbst läuft immer mit der USA-Fassung. Wer es auch auf Deutsch (oder Französisch) hat, zieht diese Datei beim ersten Start oder später ins laufende Spiel. Die Texte sind sofort da, die Spielstände bleiben. Umschalten: **Esc → Sprache des Spiels**. Nur was als Bild gezeichnet ist, etwa auf dem Item-Bildschirm, bleibt englisch.
 
 **Eigene Musik:** MSU-1-Dateien als `msu/alttp_msu-1.pcm`, `-2.pcm` … in den Ordner legen, sie werden von allein gefunden. Fehlt ein Stück, spielt das Original. In den Einstellungen lässt sich das umschalten.

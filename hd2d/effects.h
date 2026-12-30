@@ -104,10 +104,11 @@ void main() {
 )";
 static const char kFineFs[] = R"(#version 330 core
 in vec2 uv; flat in float cover; layout(location=0) out vec4 o;
-uniform sampler2D uTex; uniform vec3 uTint; uniform float uShines;
-)" HD2D_REFINE_GLSL R"(
+uniform sampler2D uTex; uniform vec3 uTint; uniform float uShines, uSoft;
+)" HD2D_REFINE_GLSL HD2D_SOFT_GLSL R"(
 void main() {
-  vec4 t = refine(uTex, uv, vec4(0, 0, textureSize(uTex, 0)));
+  vec4 lim = vec4(0, 0, textureSize(uTex, 0)), t = texelFetch(uTex, clamp(ivec2(floor(uv)), ivec2(0), ivec2(lim.zw) - 1), 0);
+  t = uSoft > 0.5 && (t.a < 0.02 || t.a > 0.98) ? softPick(uTex, uv, lim, 0.4, 40.0, 0.0, 10.0) : refine(uTex, uv, lim);
   if (t.a < 0.01) discard;
   t.rgb = pow(max(t.rgb / t.a, vec3(0)), vec3(2.2));
   o = uShines > 0.5 ? vec4(t.rgb, 1) : vec4(t.rgb * uTint, t.a * cover);
@@ -411,9 +412,9 @@ public:
   void Show(const Mat4 &vp, int rw, int rh) {
     const float px = std::max(std::round(rh / (2 * kTanHalfFov * kDistance)), 1.0f);  // like the pixels of the figures
     dots_->Use(), dots_->Set("uViewProj", vp), dots_->Set("uPixel", 2 * px / rw, 2 * px / rh);
-    if (g_hd2d_prefs.refine) {
+    if (const int refine = g_hd2d_prefs.look == 1 ? 8 : g_hd2d_prefs.refine) {
       if (!fine_) fine_ = new Shader(kFineVs, kFineFs), fine_tex_ = MakeTexture(GL_NEAREST);
-      fine_->Use(), fine_->Set("uViewProj", vp), fine_->Set("uPixel", 2 * px / rw, 2 * px / rh), fine_->Set("uTint", tint_), fine_->Set("uTex", 0), fine_->Set("uRefine", g_hd2d_prefs.refine);
+      fine_->Use(), fine_->Set("uViewProj", vp), fine_->Set("uPixel", 2 * px / rw, 2 * px / rh), fine_->Set("uTint", tint_), fine_->Set("uTex", 0), fine_->Set("uRefine", refine), fine_->Set("uSoft", g_hd2d_prefs.look == 1 ? 1.0f : 0.0f);
       glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA), FlushFine(solid_, false);
       glBlendFunc(GL_SRC_ALPHA, GL_ONE), FlushFine(light_, true);
     }

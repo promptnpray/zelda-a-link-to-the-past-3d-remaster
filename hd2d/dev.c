@@ -1112,6 +1112,7 @@ int Hd2dDev_Main(int argc, char **argv) {
   if (getenv("NOEFFECTS")) Hd2d_ToggleEffects();
   if (getenv("EFFECTS_OFF")) g_hd2d_prefs.effects_off = strtol(getenv("EFFECTS_OFF"), NULL, 16);  // a bit for each part, see hd2d.h
   // The filters of the emulators: REFINE 1 to 8, TV 1 to 4, SCAN 1 to 3, GREY 1, TUBE 1 to 3, OLD: 4:3, FINE: weaker. FLAT: the original view
+  if (getenv("LOOK")) g_hd2d_prefs.look = atoi(getenv("LOOK"));  // 1 toy world, 2 fine pixels
   if (getenv("REFINE")) g_hd2d_prefs.refine = atoi(getenv("REFINE"));
   if (getenv("TV")) g_hd2d_prefs.tv = atoi(getenv("TV"));
   if (getenv("SCAN")) g_hd2d_prefs.scan = atoi(getenv("SCAN"));

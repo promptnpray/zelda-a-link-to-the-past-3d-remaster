@@ -1,4 +1,5 @@
 #pragma once
+#include "hd2d/styles.h"
 namespace hd2d {
 
 // The strong lights of a spell, each with a shadow map seen from above. Places in pixels of the map.
@@ -125,15 +126,24 @@ uniform vec4 uCast[12]; uniform float uCastTop;  // figures: feet (x, height, z)
 uniform int uKeyCasts[4]; uniform vec4 uWave[4], uScorch[12]; uniform int uScorches, uWaves; uniform vec3 uWaveColour[4]; uniform vec4 uBurnt;  // rings of light that run outwards, ground that still glows
 uniform sampler2D uCover; uniform vec2 uCoverAt; uniform float uCoverMix, uCoverFigures, uCoverBehind, uRain; uniform vec3 uCoverFixed, uNight;  // leaf shadows, fog, rain
 
+#ifdef STYLE
+#define DRY_DOTS true
+#else
+#define DRY_DOTS false
+#endif
 vec2 uvX, uvY; vec3 lightX, lightY, worldX, worldY;  // taken before anything is discarded: afterwards they are wrong at the edges of holes
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p); f = f * f * (3 - 2 * f);
   return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y);
 }
+)" HD2D_STYLE_HEAD_GLSL R"(
 // Without filters every screen pixel shows exactly one texel, nothing is mixed.
 // With filters texel edges are softened over one screen pixel.
 vec4 pixelArtIn(sampler2D t, vec2 p, vec2 wide, vec4 limit) {
+#if defined(STYLE) && STYLE == 1
+  return mat > 1.5 && mat < 2.5 ? softPick(t, p, limit, 0.4, 40.0, 0.0, 10.0) : softLand(p, limit);
+#endif
   if (uRefine > 0) return refine(t, p, limit);
   if (uFilters < 0.5) return texelFetch(t, clamp(ivec2(floor(p)), ivec2(limit.xy), ivec2(limit.zw) - 1), 0);
   vec2 w = max(wide, vec2(1e-4));
@@ -211,7 +221,11 @@ float dots(vec3 p) {
     vec3 d = p - uDot[k].xyz;
     if (abs(d.y) > 5.0) continue;
     float r = length(d.xz * vec2(1.0, 1.25)) / uDot[k].w;
+#if defined(STYLE) && STYLE == 1
+    dark = max(dark, smoothstep(1.35, 0.15, r) * 0.60);
+#else
     if (r < 1.0) dark = max(dark, r < 0.72 ? 0.52 : 0.30);  // two steps, in whole pixels
+#endif
   }
   return dark;
 }
@@ -277,6 +291,7 @@ float shadow() {
   }
   return s / 12.0;
 }
+)" HD2D_STYLE_LIGHT_GLSL R"(
 void main() {
   uvX = dFdx(uv), uvY = dFdy(uv), lightX = dFdx(lightPos.xyz), lightY = dFdy(lightPos.xyz), worldX = dFdx(world), worldY = dFdy(world);
   float inside = 1.0, away = smoothstep(0.55, 1.0, distance(gl_FragCoord.xy, uWindow.xy) / uWindow.z);
@@ -298,10 +313,18 @@ void main() {
   }
   // So far away that it stands still, see kFarSkyFs.
   if (spot.y < uFarSky.w && (mat < 0.5 || mat > 2.5) && texelFetch(uMap, ivec2(floor(uv)), 0).a < 0.5) discard;
-  vec4 t; vec3 n = dot(normal, normal) > 1e-8 ? normalize(normal) : vec3(0, 1, 0); float gloss = 0.0;
+  vec4 t; vec3 n = dot(normal, normal) > 1e-8 ? normalize(normal) : vec3(0, 1, 0); float gloss = 0.0, cover = 1.0; vec4 relief = vec4(0.5, 0.5, 1, 1);
   if (mat > 1.5 && mat < 2.5) {
-    t = pixelArt(uSprites, uv);
-    if (t.a < 0.5) discard;
+#ifdef STYLE
+    if (merged()) {
+      vec2 at = (uv - uCells.xy) / uCells.zw;
+      if (STYLE == 1) relief = texture(uRelief, at), t = texture(uFigure, at); else t = texelFetch(uSprites, ivec2(floor(uv)), 0);
+      if (t.a < 0.06) discard;
+      cover = t.a;
+    } else
+#endif
+    { t = pixelArt(uSprites, uv);
+    if (t.a < 0.5) discard; }
     t.rgb /= t.a;
   } else {
     vec2 seen = uv;
@@ -325,7 +348,11 @@ void main() {
       vec2 g = floor(world.xz);
       float v = 0.90 + 0.13 * hash(g) + 0.24 * (noise(world.xz / 23.0) - 0.5) + 0.12 * (noise(world.xz / 6.0) - 0.5);
       float blade = step(0.965, hash(floor(world.xz / vec2(1.0, 3.0)) + 7.0));
+#if defined(STYLE) && STYLE == 1
+      vec3 grass = uGrass;
+#else
       vec3 grass = uFilters > 0.5 ? uGrass * v * (1.0 + 0.16 * blade) : uGrass;
+#endif
       if (uCoverBehind > 0.5 && t.a < 0.99) {
         vec4 below = texelFetch(uCover, ivec2(floor(spot + 0.01) + uCoverAt) & 511, 0);
         grass = min(uGrass + (below.a > 0.5 ? below.rgb : uCoverFixed), vec3(1));
@@ -389,15 +416,25 @@ void main() {
   if (uMeadow > 0.0 && (mat < 1.5 || mat > 2.5)) {
     bool lies = mat < 0.01 && n.y > 0.9;
     if (t.g > t.r + 0.10 && t.g > t.b + 0.10 && (lies || (mat > 1.2 && mat < 1.3))) {
-      vec2 q = floor(vec2(world.x, world.z - world.y / 1.22) + 0.01);
+      vec2 q = vec2(world.x, world.z - world.y / 1.22) + 0.01;
+#if !defined(STYLE) || STYLE == 2
+      q = floor(q);
+#endif
       float wave = noise(vec2(q.x * 0.020 - uTime * 0.95, q.y * 0.034 - uTime * 0.22)) * 0.72 + noise(q * vec2(0.075, 0.11) - vec2(uTime * 1.9, 0.0)) * 0.28;
       float crest = floor(smoothstep(0.50, 0.74, wave) * 3.0 + 0.5) / 3.0, blade = step(0.45, hash(floor(q / vec2(1.0, 2.0))));
+#if defined(STYLE) && STYLE == 1
+      crest = smoothstep(0.50, 0.74, wave), blade = 0.3;
+#endif
       t.rgb = min(t.rgb * (1.0 + uMeadow * (0.10 + 0.16 * blade) * crest * vec3(1.35, 1.0, 0.7)), vec3(1));
     } else if (!lies && t.g > t.b && ((t.b - t.r > 0.08) || (t.r > 0.6 && t.g > t.r + 0.08 && t.b > t.r - 0.01))) {  // the pale stone
       vec2 q = floor(uv);
       float moss = 0.62 * noise(q / 9.0) + 0.38 * noise(q / 3.0) + (n.y > 0.6 ? 0.07 : 0.0), dim = dot(t.rgb, vec3(0.30, 0.59, 0.11));
       float c = floor(q.x / 9.0), stem = abs(q.x - c * 9.0 - 4.0 - floor(1.9 * sin(q.y * 0.45 + c * 2.0) + 0.5));
       bool vine = n.y < 0.6 && hash(vec2(c, floor(q.y / 48.0))) > 0.62 && (stem < 0.5 || (stem < 1.5 && hash(q) > 0.55));
+#if defined(STYLE) && STYLE == 1
+      q = uv, vine = false, moss = 0.62 * noise(q / 9.0) + 0.38 * noise(q / 3.0) + (n.y > 0.6 ? 0.07 : 0.0);
+      t.rgb = mix(t.rgb, vec3(0.44, 0.66, 0.20) * (0.35 + 0.95 * dim), uMeadow * smoothstep(0.58, 0.64, moss)), moss = 0.0;
+#endif
       if (vine) t.rgb = mix(t.rgb, (hash(q + 3.0) > 0.5 ? vec3(0.24, 0.46, 0.13) : vec3(0.15, 0.33, 0.10)), uMeadow);
       else if (moss > 0.60) t.rgb = mix(t.rgb, vec3(0.44, 0.66, 0.20) * (0.35 + 0.95 * dim) * (hash(q) > 0.7 ? 0.82 : 1.0), uMeadow * (moss > 0.65 ? 1.0 : 0.55));
     }
@@ -518,7 +555,7 @@ void main() {
     vec3 seen_by = mix(vec3(dot(t.rgb, vec3(0.30, 0.59, 0.11))), t.rgb, uDay.a) * uDay.rgb;
     t.rgb = min(mix(t.rgb, seen_by, shines ? 0.0 : mat > 1.5 && mat < 2.1 ? 0.75 : 1.0), vec3(1));  // figures stay a little easier to see
   }
-  if (uDots > 0 && n.y > 0.5 && (mat < 0.01 || (mat > 0.04 && mat < 0.1) || (mat > 0.9 && mat < 1.2) || (mat > 2.5 && mat < 3.5))) {
+  if (uDots > 0 && n.y > 0.5 && (mat < 0.01 || (mat > 0.04 && mat < 0.1) || (mat > 0.9 && mat < 1.2) || (mat > 2.5 && mat < 3.5 && !DRY_DOTS))) {
     // Close to a fire the shadow that falls away from it takes its place.
     float spot_dark = dots(texelMiddle(false)) * (1.0 - 0.60 * clamp(max(lit_up.r, max(lit_up.g, lit_up.b)) * 2.2 - 0.15, 0.0, 1.0));
     t.rgb *= pow(1.0 - spot_dark, 0.65);
@@ -538,6 +575,12 @@ void main() {
   }
   // Pull the neon greens of the SNES palette towards moss.
   float green = clamp((albedo.g - max(albedo.r, albedo.b)) * 3.0, 0.0, 1.0);
+#ifdef STYLE
+  if (pool && n.y > 0.95) mirror = 1.0;
+  color = vec4(mix(styled(albedo, n, glow, ambient, pool, lamplit, shines, relief), uFog, uDark > 0.5 ? 0.0 : smoothstep(uFogStart, uFogEnd, viewZ) * 0.5) * inside, alpha * cover);
+  aux = vec4(viewZ, mirror, 0, 1);
+  return;
+#endif
   if (uFilters > 0.5 && (mat < 1.5 || mat > 2.5)) albedo = mix(albedo, albedo * vec3(1.25, 0.72, 0.80), green);
   vec3 flat_n = n;
   if (pool && !(mat > 1.5 && mat < 2.5) && n.y > 0.95) mirror = 1.0;
@@ -738,6 +781,7 @@ float coc(float z) {
   return clamp((abs(d) - (d < 0.0 ? 0.19 : 0.17)) * (d < 0.0 ? 2.0 : 1.7), 0.0, 1.0);
 }
 void main() {
+  if (uStrength < 0.01) { o = vec4(texture(uTex, uv).rgb * texture(uAo, uv).r, 0); return; }
   float z = texture(uAux, uv).r, c = coc(z);
   vec4 sum = vec4(texture(uTex, uv).rgb * texture(uAo, uv).r, 1);
   float r = 0.0085 * uStrength, near = 0.0;
@@ -779,9 +823,13 @@ static const char kFinalFs[] = R"(#version 330 core
 )" HD2D_REFINE_GLSL R"(
 in vec2 uv; out vec4 o;
 uniform sampler2D uTex, uBloom, uHud, uFlat, uSharp, uAo; uniform float uBrightness, uMix, uAspect, uHudOn, uHudTop, uFlatAspect, uFilters, uWhite, uExposure; uniform vec2 uSize; uniform vec4 uGlow; uniform vec3 uIris;
+)" HD2D_STYLE_FINAL_GLSL R"(
 vec3 tone(vec3 x) { x *= 0.92; return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
   vec3 c;
+#ifdef STYLE
+  c = look(uv);
+#else
   if (uFilters > 0.5) {
   vec4 soft = texture(uTex, uv);
   c = mix(texture(uSharp, uv).rgb * texture(uAo, uv).r, soft.rgb, smoothstep(0.03, 0.22, soft.a)) * uExposure;
@@ -798,6 +846,7 @@ void main() {
   } else {
     c = pow(clamp(texture(uSharp, uv).rgb, 0.0, 1.0), vec3(1.0 / 2.2));
   }
+#endif
   if (uWhite >= 0.0) {
     // The light comes in from all sides to Link, and from him the new world opens in a ring. He himself stays as he is.
     float dot = max(floor(uSize.y / 224.0), 1.0), far = length((floor((gl_FragCoord.xy - uGlow.xy) / dot) + 0.5) * dot) / uGlow.z;

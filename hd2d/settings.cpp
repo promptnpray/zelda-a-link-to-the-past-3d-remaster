@@ -41,15 +41,15 @@ const char *const kNames[kRows][2] = {
   { "TASTEN...", "KEYS..." }, { "ALLES ZUR]CKSETZEN", "RESET EVERYTHING" }, { "ZUR]CK ZUM SPIEL", "BACK TO THE GAME" },
 };
 // The filters of the emulators, and how much is drawn
-enum PictureRow { kRefine, kTv, kTube, kTubeShape, kTubeFine, kScan, kGrey, kTune, kSharp = kTune + 5, kPictureReset, kPictureBack, kPictureRows };
+enum PictureRow { kLook, kRefine, kTv, kTube, kTubeShape, kTubeFine, kScan, kGrey, kTune, kSharp = kTune + 5, kPictureReset, kPictureBack, kPictureRows };
 const char *const kPictureNames[kPictureRows][2] = {
-  { "GL[TTUNG", "SMOOTHING" }, { "TV-SIGNAL", "TV SIGNAL" }, { "R\\HRE (CRT)", "TUBE (CRT)" }, { "  CRT: FORMAT", "  CRT: FORMAT" }, { "  CRT: PUNKTMUSTER", "  CRT: DOT PATTERN" }, { "SCANLINES", "SCANLINES" }, { "GRAUSTUFEN", "GRAYSCALE" },
+  { "STIL DER 3D-ANSICHT", "LOOK OF THE 3D VIEW" }, { "GL[TTUNG", "SMOOTHING" }, { "TV-SIGNAL", "TV SIGNAL" }, { "R\\HRE (CRT)", "TUBE (CRT)" }, { "  CRT: FORMAT", "  CRT: FORMAT" }, { "  CRT: PUNKTMUSTER", "  CRT: DOT PATTERN" }, { "SCANLINES", "SCANLINES" }, { "GRAUSTUFEN", "GRAYSCALE" },
   { "  TV: S[TTIGUNG", "  TV: SATURATION" }, { "  TV: FARBTON", "  TV: HUE" }, { "  TV: KONTRAST", "  TV: CONTRAST" }, { "  TV: HELLIGKEIT", "  TV: BRIGHTNESS" }, { "  TV: SCH[RFE", "  TV: SHARPNESS" },
   { "3D-AUFL\\SUNG", "3D RESOLUTION" }, { "FILTER ZUR]CKSETZEN", "RESET FILTERS" }, { "ZUR]CK", "BACK" },
 };
 // What each of them does, in one line of at most 37 letters
 const char *const kPictureHelp[kPictureRows][2] = {
-  { "RUNDET DIE KANTEN DER PIXEL AB", "ROUNDS THE EDGES OF THE PIXELS" }, { "FARBS[UME UND UNSCH[RFE ALTER KABEL", "COLOR FRINGES AND BLUR OF OLD CABLES" },
+  { "ANDERES LICHT, ANDERE OBERFL[CHEN", "ANOTHER LIGHT, OTHER SURFACES" }, { "RUNDET DIE KANTEN DER PIXEL AB", "ROUNDS THE EDGES OF THE PIXELS" }, { "FARBS[UME UND UNSCH[RFE ALTER KABEL", "COLOR FRINGES AND BLUR OF OLD CABLES" },
   { "LEUCHTPUNKTE UND W\\LBUNG EINER R\\HRE", "GLOWING DOTS AND CURVE OF A TUBE" }, { "GANZES BILD ODER 4:3 WIE FR]HER", "THE WHOLE PICTURE OR 4:3 AS IT WAS" },
   { "WIE DEUTLICH MAN DIE PUNKTE SIEHT", "HOW CLEARLY THE DOTS SHOW" }, { "DUNKLE LINIEN ZWISCHEN DEN ZEILEN", "DARK LINES BETWEEN THE ROWS" }, { "DAS BILD OHNE FARBEN", "THE PICTURE WITHOUT COLORS" },
   { "WIE KR[FTIG DIE FARBEN SIND", "HOW STRONG THE COLORS ARE" }, { "VERSCHIEBT ALLE FARBEN", "SHIFTS ALL COLORS" }, { "UNTERSCHIED VON HELL UND DUNKEL", "BETWEEN LIGHT AND DARK" }, { "WIE HELL DAS BILD IST", "HOW BRIGHT THE PICTURE IS" }, { "WIE SCHARF DIE KANTEN SIND", "HOW SHARP THE EDGES ARE" },
@@ -72,6 +72,7 @@ const char *const kEffectHelp[kEffectRows][2] = {
 const char *const kEffectKeys[kHd2dFx_Count] = { "fx_lamps", "fx_mood", "fx_beams", "fx_fog", "fx_weather", "fx_water", "fx_animals", "fx_drift", "fx_details", "fx_sword", "fx_weapons", "fx_magic" };  // in the file
 const char *const kRefineNames[] = { nullptr, "INTERPOLATION", "BILINEAR", "2XSAI", "SUPER EAGLE", "SUPER 2XSAI", "HQ2X", "HQ3X", "HQ4X" };
 const char *const kTvNames[][2] = { { nullptr, nullptr }, { "COMPOSITE", "COMPOSITE" }, { "S-VIDEO", "S-VIDEO" }, { "RGB", "RGB" }, { "MONOCHROM", "MONOCHROME" } };
+const char *const kLookNames[][2] = { { "WIE IMMER", "AS ALWAYS" }, { "SPIELZEUGWELT", "TOY WORLD" }, { "FEINE PIXEL", "FINE PIXELS" } };
 const char *const kControls[13][2] = {
   { "NACH OBEN", "UP" }, { "NACH UNTEN", "DOWN" }, { "NACH LINKS", "LEFT" }, { "NACH RECHTS", "RIGHT" }, { "SELECT (KARTE)", "SELECT (MAP)" }, { "START (ITEMS)", "START (ITEMS)" },
   { "A (HEBEN, LAUFEN)", "A (LIFT, DASH)" }, { "B (SCHWERT)", "B (SWORD)" }, { "X (LANDKARTE)", "X (WORLD MAP)" }, { "Y (ITEM)", "Y (ITEM)" }, { "L (ITEM ZUR]CK)", "L (ITEM BEFORE)" }, { "R (ITEM VOR)", "R (NEXT ITEM)" },
@@ -143,7 +144,8 @@ void Change(int row, int by) {  // by 0: the main button
 void ChangePicture(int row, int by) {
   Hd2dPrefs &p = g_hd2d_prefs;
   auto step = [&](int &v, int count) { v = (v + (by < 0 ? count - 1 : 1)) % count; };
-  if (row == kRefine) step(p.refine, 9);
+  if (row == kLook) step(p.look, 3);
+  else if (row == kRefine) step(p.refine, 9);
   else if (row == kTv) step(p.tv, 5);
   else if (row == kTube) step(p.tube, 4);
   else if (row == kTubeShape) { if (!p.tube) return; p.tube_old = !p.tube_old; }
@@ -153,7 +155,7 @@ void ChangePicture(int row, int by) {
   else if (row < kSharp) { if (!p.tv) return; int &v = p.tune[row - kTune]; v = by ? std::min(std::max(v + by, -10), 10) : 0; }
   else if (row == kSharp) p.sharp = by < 0 ? p.sharp > 75 ? 75 : 50 : by > 0 ? p.sharp < 75 ? 75 : 100 : p.sharp > 75 ? 75 : p.sharp > 50 ? 50 : 100;
   else if (by) return;
-  else if (row == kPictureReset) p.refine = p.tv = p.scan = p.grey = p.tube = p.tube_old = p.tube_fine = 0, memset(p.tune, 0, sizeof(p.tune)), p.sharp = 100;
+  else if (row == kPictureReset) p.look = p.refine = p.tv = p.scan = p.grey = p.tube = p.tube_old = p.tube_fine = 0, memset(p.tune, 0, sizeof(p.tune)), p.sharp = 100;
   else { g_page = 0, g_row = kPicture; return; }
   Hd2dSettings_Save();
 }
@@ -174,7 +176,8 @@ void PictureValue(int row, char *to, size_t size) {
   const Hd2dPrefs &p = g_hd2d_prefs;
   const char *text = nullptr;
   to[0] = 0;
-  if (row == kRefine) text = kRefineNames[p.refine];
+  if (row == kLook) text = kLookNames[p.look][p.german ? 0 : 1];
+  else if (row == kRefine) text = kRefineNames[p.refine];
   else if (row == kTv) text = kTvNames[p.tv][p.german ? 0 : 1];
   else if (row == kScan) text = p.scan == 1 ? "25%" : p.scan == 2 ? "50%" : p.scan ? T("VOLL", "FULL") : p.tube ? T("WIE R\\HRE", "LIKE THE TUBE") : nullptr;
   else if (row == kTube) text = p.tube == 1 ? T("FLACH", "FLAT") : p.tube == 2 ? T("GEW\\LBT", "CURVED") : p.tube ? T("STARK GEW\\LBT", "VERY CURVED") : nullptr;
@@ -249,6 +252,7 @@ extern "C" void Hd2dSettings_Load(void) {
       if (!strcmp(name, "fullscreen")) p.fullscreen = std::min(std::max(v, 0), kScreens - 1);
       if (!strcmp(name, "volume")) p.volume = std::min(std::max(v, 0), 128);
       if (!strcmp(name, "sharp")) p.sharp = v >= 100 ? 100 : v >= 75 ? 75 : 50;
+      if (!strcmp(name, "look")) p.look = std::min(std::max(v, 0), 2);
       if (!strcmp(name, "refine")) p.refine = std::min(std::max(v, 0), 8);
       if (!strcmp(name, "tv")) p.tv = std::min(std::max(v, 0), 4);
       if (!strcmp(name, "scan")) p.scan = std::min(std::max(v, 0), 3);
@@ -284,7 +288,7 @@ extern "C" void Hd2dSettings_Save(void) {
   const Hd2dPrefs &p = g_hd2d_prefs;
   fprintf(f, "view %d\nfilters %d\neffects %d\nfps %d\n", Hd2d_IsOn(0), Hd2d_IsOn(1), Hd2d_IsOn(2), Hd2d_IsOn(3));
   fprintf(f, "camera %d\nsoft %d\nrumble %d\nplaces %d\nmusic %d\nitems %d\nfullscreen %d\ngerman %d\nvolume %d\nsharp %d\n", p.camera, p.soft, p.rumble, p.place_sound, p.own_music, p.item_switch, p.fullscreen, p.german, p.volume, p.sharp);
-  fprintf(f, "refine %d\ntv %d\nscan %d\ngrey %d\ntube %d\ntube_old %d\ntube_fine %d\n", p.refine, p.tv, p.scan, p.grey, p.tube, p.tube_old, p.tube_fine);
+  fprintf(f, "look %d\nrefine %d\ntv %d\nscan %d\ngrey %d\ntube %d\ntube_old %d\ntube_fine %d\n", p.look, p.refine, p.tv, p.scan, p.grey, p.tube, p.tube_old, p.tube_fine);
   fprintf(f, "angle %d\n", kHd2dAngle_Usual + p.angle);
   for (int i = 0; i < kHd2dFx_Count; i++) if (p.effects_off >> i & 1) fprintf(f, "%s 0\n", kEffectKeys[i]);
   if (p.game_language >= 0) fprintf(f, "game_language %d\n", p.game_language);

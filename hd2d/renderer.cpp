@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <unordered_map>
 
 #include "hd2d/clock.h"
 #include "hd2d/drama.h"
@@ -142,7 +143,7 @@ struct Target {
     w = nw, h = nh;
     if (!fbo) glGenFramebuffers(1, &fbo), tex = MakeTexture(GL_LINEAR);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, format == GL_R8 ? GL_RED : GL_RGBA, format == GL_R8 || format == GL_RGBA8 ? GL_UNSIGNED_BYTE : GL_FLOAT, nullptr);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
   }
@@ -236,6 +237,7 @@ public:
             pixels_[(y * 8 + (k >> 3)) * w_ * 8 + x * 8 + (k & 7)] = c ? Rgba(pal_[c]) : 0;
           }
           lo = std::min(lo, y), hi = std::max(hi, y);
+          if (!all) stale_[i] = 3, stale_rows_[y] = 1;
           continue;
         }
         const uint8_t look_index = extra ? extra->look : s.look[i];
@@ -262,11 +264,13 @@ public:
           }
         }
         lo = std::min(lo, y), hi = std::max(hi, y);
+        if (!all) stale_[i] = 3, stale_rows_[y] = 1;
       }
     }
     if (hi < lo) return;
     drawn_ = true;
     if (!tex_) tex_ = MakeTexture(GL_NEAREST);
+    if (all) stale_.assign(w_ * rows_, 3), stale_rows_.assign(rows_, 1);
     glBindTexture(GL_TEXTURE_2D, tex_);
     if (all) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w_ * 8, rows_ * 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
     else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, lo * 8, w_ * 8, (hi - lo + 1) * 8, GL_RGBA, GL_UNSIGNED_BYTE, &pixels_[lo * 8 * w_ * 8]);
@@ -314,7 +318,7 @@ public:
             if ((full[p] & 0x7fff) == kShades[k]) index[p] = k, colours[k] = Rgba(now[p]);
         }
         if (!colours[0] || !colours[1] || !colours[2] || !colours[3]) continue;
-        any = true;
+        any = true, stale_[y * w_ + x] = 3, stale_rows_[y] = 1;
         for (int py = 0; py < 8; py++) {
           const int sy = t & 0x8000 ? 7 - py : py;
           for (int px = 0; px < 8; px++) {
@@ -332,6 +336,31 @@ public:
     upload();
   }
   GLuint tex() const { return tex_; }
+  int wide() const { return w_ * 8; }
+  int high() const { return rows_ * 8; }
+  void AllStale() { std::fill(stale_.begin(), stale_.end(), 3), std::fill(stale_rows_.begin(), stale_rows_.end(), 1); }
+  // Rectangles around the changed cells, as triangles: those between these columns and rows and the ones below the map at
+  // once, of the others no more than `most` for a picture. bit: whose turn it is.
+  void TakeStale(int bit, int x0, int y0, int x1, int y1, int most, std::vector<float> *out) {
+    for (int turn = 0; turn < 2; turn++)
+      for (int y = 0; y < rows_; y++) {
+        if (!stale_rows_[y] || (turn && most <= 0)) continue;
+        const bool here = y >= h_ || (y >= y0 && y <= y1);
+        if (!turn && !here) continue;
+        const int from = turn || y >= h_ ? 0 : std::max(x0, 0), to = turn || y >= h_ ? w_ : std::min(x1 + 1, w_);
+        bool left = false;
+        for (int x = from; x < to; x++) {
+          if (!(stale_[y * w_ + x] & bit)) continue;
+          const int first = x;
+          while (x < to && stale_[y * w_ + x] & bit) stale_[y * w_ + x++] &= ~bit;
+          if (turn) most -= x - first;
+          const float a = first * 8 - 1.0f, b = y * 8 - 1.0f, c = x * 8 + 1.0f, d = y * 8 + 9.0f;
+          out->insert(out->end(), { a, b, c, b, c, d, a, b, c, d, a, d });
+        }
+        for (int x = 0; x < w_ && !left; x++) left = stale_[y * w_ + x] != 0;
+        stale_rows_[y] = left;
+      }
+  }
   uint32_t CellColour(int cell) const { return pixels_[(cell / w_ * 8 + 1) * w_ * 8 + cell % w_ * 8 + 1]; }
 private:
   void DrawCell(int cx, int cy, uint16_t t, const uint16_t *chars, const uint16_t *colours) {
@@ -356,6 +385,7 @@ private:
   int flow_step_ = -1;
   bool drawn_ = false;  // since the last call of Flow
   GLuint tex_ = 0;
+  std::vector<uint8_t> stale_, stale_rows_;  // cells whose smooth picture (1) and slopes (2) are not up to date
 };
 
 #include "hd2d/effects.h"
@@ -382,6 +412,7 @@ private:
   void DrawMotes(const Mat4 &vp, const Vec3 &at, float time, int rh);
   void DrawSpray(const Hd2dScene &s, const Mat4 &vp, float time, int rw, int rh);
   GLuint PostEffects(int rw, int rh, float aspect, float link_z);
+  GLuint Bloom(int rw, int rh, GLuint src);
   void DrawSprites(bool scene);
   void DrawWarp(const Hd2dScene &s, int rw, int rh, const float (&ring)[4]);
   void Pass(const Target &t) { t.Bind(); glDrawArrays(GL_TRIANGLES, 0, 3); }
@@ -390,6 +421,8 @@ private:
   bool ready_ = false, enabled_ = true, instant_ = false;
   float bloom_from_ = 1.5f;  // how bright something must be to shine
   bool filters_ = false, effects_on_ = true;
+  int style_ = 0;  // of this picture, see styles.h
+  Vec3 rim_{ -9, -9, 0 };  // around Link on the screen
   Effects effects_;
   float air_ = 0;    // and for desert (above 0) and swamp
   float soft_x_ = 0, soft_y_ = 0;  // where the camera is on its way after the game's
@@ -403,6 +436,23 @@ private:
   Hd2dScene *land_ = nullptr;  // behind the title
   bool in_land_ = false;
   float land_shown_ = 0;
+  // Other looks, see styles.h
+  static constexpr int kCells = 24, kFiner = 5, kLandFiner = 4, kStyles = 2;
+  Shader *scene_of_[kStyles + 1] = {}, *final_of_[kStyles + 1] = {}, *figure_sh_ = nullptr, *soft_sh_ = nullptr, *slope_sh_ = nullptr;
+  GLuint figure_fbo_ = 0, figure_tex_[2] = {}, pattern_tex_ = 0, piece_vao_ = 0, piece_vbo_ = 0;
+  Target ground_[2];  // the smooth land, and its slopes
+  float cell_box_[kCells][4];
+  float land_line_ = 9;
+  uint32_t land_grass_ = 1;
+  std::vector<float> pieces_;
+  int cells_ = 0;
+  float cells_from_ = 0;
+  void MakePattern();
+  void DrawPieces(const Shader &sh, const std::vector<float> &v, int w, int h);
+  void PrepareLand(int style, float x, float y, float half_w, uint32_t grass);
+  void PickStyle(int style);
+  std::unordered_map<int, std::pair<float, float>> was_at_;  // the feet of each figure one step ago
+  void DrawFigures();
   Shader *shadow_sh_, *scene_sh_, *ao_sh_, *blur_sh_, *bright_sh_, *dof_sh_, *final_sh_, *mote_sh_, *rain_sh_, *sky_sh_, *warp_sh_;
   MapTexture map_;
   Terrain terrain_;
@@ -507,7 +557,7 @@ void Renderer::Init() {
   ready_ = true;
   start_ = last_ = std::chrono::steady_clock::now();
   shadow_sh_ = new Shader(kShadowVs, kShadowFs);
-  scene_sh_ = new Shader(kSceneVs, kSceneFs);
+  scene_sh_ = scene_of_[0] = new Shader(kSceneVs, kSceneFs);
   ao_sh_ = new Shader(kScreenVs, kAoFs);
   mirror_sh_ = new Shader(kScreenVs, kMirrorFs), mirror_soft_sh_ = new Shader(kScreenVs, kMirrorSoftFs), mirror_mix_sh_ = new Shader(kScreenVs, kMirrorMixFs);
   smoke_sh_ = new Shader(kScreenVs, kSmokeFs);
@@ -515,7 +565,7 @@ void Renderer::Init() {
   blur_sh_ = new Shader(kScreenVs, kBlurFs);
   bright_sh_ = new Shader(kScreenVs, kBrightFs);
   dof_sh_ = new Shader(kScreenVs, kDofFs);
-  final_sh_ = new Shader(kScreenVs, kFinalFs);
+  final_sh_ = final_of_[0] = new Shader(kScreenVs, kFinalFs);
   mote_sh_ = new Shader(kMoteVs, kMoteFs), rain_sh_ = new Shader(kRainVs, kRainFs), sky_sh_ = new Shader(kScreenVs, kFarSkyFs);
   warp_sh_ = new Shader(kScreenVs, kWarpFs);
   cloak_sh_ = new Shader(kCloakVs, kCloakFs), shade_sh_ = new Shader(kShadeVs, kShadeFs);
@@ -556,8 +606,9 @@ void Renderer::Init() {
 void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int height) {
   // Screen pixels per pixel of a figure, a whole number.
   const float scale = std::max(std::round(height / (2 * kTanHalfFov * kDistance)), 1.0f);
-  const int kCols = 16, kCellPx = 16, tw = kCols * kCellPx, stones_y = std::max((s.num_parts + kCols - 1) / kCols, 8) * kCellPx, cloak_top = stones_y + kHd2dMaxStones / 8 * 32, casts_top = cloak_top + 64, crown_top = casts_top + 3 * 64, th = crown_top + 64;
-  static uint32_t px[256 * (kHd2dMaxParts + kHd2dMaxStones * 4 + 64 + 192 + 64)];
+  const int style = style_;
+  const int kCols = 16, kCellPx = 16, tw = kCols * kCellPx, stones_y = std::max((s.num_parts + kCols - 1) / kCols, 8) * kCellPx, cloak_top = stones_y + kHd2dMaxStones / 8 * 32, casts_top = cloak_top + 64, crown_top = casts_top + 3 * 64, cells_top = crown_top + 64, th = cells_top + (style ? kCells / 4 * 64 : 0);
+  static uint32_t px[256 * (kHd2dMaxParts + kHd2dMaxStones * 4 + 64 + 192 + 64 + kCells * 16)];
   memset(px, 0, tw * th * sizeof(px[0]));
   std::vector<Vertex> v, ghosts, shades, cloak;
   // Below the cape all pieces of Link are one picture, else each would have a rim of its own.
@@ -580,7 +631,7 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
   // Below the feet the drawings have a few empty rows. The shadows start at the lowest row one can see, or the figures
   // would seem to float. What really is in the air is drawn far above its place, there nothing changes.
   std::vector<float> gap(s.num_parts, 0);
-  for (int i = 0; i < s.num_parts && (num_lamps_ || keys_on_ || s.lamp || terrain_.indoors()); i++) {
+  for (int i = 0; i < s.num_parts && (num_lamps_ || keys_on_ || s.lamp || terrain_.indoors() || style); i++) {
     const Hd2dPart &p = s.parts[i];
     if (p.figure < 0 || p.stone >= 0) continue;
     int first = 0;
@@ -604,7 +655,7 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
   link_first_.clear(), link_count_.clear();
   num_casts_ = 0, casts_top_ = (float)casts_top;
   num_dots_ = 0;
-  if (terrain_.indoors()) {
+  if (terrain_.indoors() || style) {
     int dot_figure[24];
     float left[24], right[24];
     for (int i = 0; i < s.num_parts; i++) {
@@ -646,8 +697,28 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
   auto mine = [&](const Hd2dPart &p, int count = 6) {
     if (p.figure >= 0 && p.figure / 32 % 8 == kHd2dOwner_Link) link_first_.push_back((GLint)v.size() - count), link_count_.push_back(count);
   };
-  for (int i = 0; i < s.num_parts; i++) {
+  // The other looks take all pieces of a figure for one drawing.
+  struct Cell { int figure; float x0, y0, x1, y1; bool drawn, fits; };
+  std::vector<Cell> cells;
+  std::unordered_map<int, std::pair<float, float>> now_at;
+  auto whole = [&](const Hd2dPart &p) { return p.figure >= 0 && p.stone < 0 && !p.wide && !p.flat && !p.lies && !p.ghost && p.shade == 0 && !p.glows && p.whirl == 0 && !under_cape(p); };
+  auto cell_of = [&](const Hd2dPart &p) { for (size_t k = 0; k < cells.size(); k++) if (cells[k].figure == p.figure) return (int)k; return -1; };
+  for (int i = 0; style && i < s.num_parts; i++) {
     const Hd2dPart &p = s.parts[i];
+    if (!whole(p)) continue;
+    int k = cell_of(p);
+    if (k < 0) { if (cells.size() == kCells) continue; k = (int)cells.size(), cells.push_back({ p.figure, 1e9f, 1e9f, -1e9f, -1e9f, false, true }); }
+    Cell &c = cells[k];
+    c.x0 = std::min(c.x0, p.x), c.y0 = std::min(c.y0, p.y), c.x1 = std::max(c.x1, p.x + p.size), c.y1 = std::max(c.y1, p.y + p.size), c.fits = c.x1 - c.x0 <= 56 && c.y1 - c.y0 <= 56;
+  }
+  cells_ = (int)cells.size(), cells_from_ = (float)cells_top;
+  for (int k = 0; k < cells_; k++) {  // figure, with space for its soft edge
+    const float cu = (float)(k % 4 * 64), cv = (float)(k / 4 * 64), w = cells[k].fits ? cells[k].x1 - cells[k].x0 + 8 : 0, h = cells[k].fits ? cells[k].y1 - cells[k].y0 + 8 : 0;
+    cell_box_[k][0] = cu, cell_box_[k][1] = cv, cell_box_[k][2] = cu + w, cell_box_[k][3] = cv + h;
+  }
+  for (int i = 0; i < s.num_parts; i++) {
+    Hd2dPart own = s.parts[i];
+    const Hd2dPart &p = own;
     if (s.deep_in && p.figure >= 0 && p.figure / 32 % 8 == kHd2dOwner_Link) continue;
     int ox = i % kCols * kCellPx, oy = i / kCols * kCellPx;
     if (p.stone >= 0) {
@@ -679,7 +750,7 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
         d = Rgba(colour);
       }
     }
-    if (const int c = num_lamps_ || keys_on_ || s.lamp ? cast_of(p) : -1; c >= 0) {
+    if (const int c = num_lamps_ || keys_on_ || s.lamp ? cast_of(s.parts[i]) : -1; c >= 0) {
       const int cu = (int)std::floor(p.x - p.foot_x + 32.5f), cv = (int)std::floor(p.y - p.foot_y + gap[i] + 60.5f);
       for (int y = 0; y < p.size; y++)
         for (int x = 0; x < p.size; x++)
@@ -731,6 +802,20 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
       v.insert(v.end(), { a, b, c, a, c, d });
       continue;
     }
+    const int cell = style && whole(p) ? cell_of(p) : -1;
+    const bool one = cell >= 0 && cells[cell].fits;
+    if (one) {
+      Cell &c = cells[cell];
+      const int cu = cell % 4 * 64, cv = cells_top + cell / 4 * 64, dx = (int)(p.x - c.x0) + 4, dy = (int)(p.y - c.y0) + 4;
+      for (int y = 0; y < p.size; y++)
+        for (int x = 0; x < p.size; x++) {
+          uint32_t &d = px[(cv + dy + y) * tw + cu + dx + x];
+          if (!d) d = px[(oy + y) * tw + ox + x];
+        }
+      if (c.drawn) continue;
+      c.drawn = true, ox = cu, oy = cv;
+      own.x = c.x0 - 4, own.y = c.y0 - 4, own.size = 64;
+    }
     float z = near[i] + (127 - p.order) * 0.012f;
     float top = near[i] - p.y, bottom = top - p.size;
     if (caped) ox = cape_u, oy = cloak_top + cape_v;
@@ -738,18 +823,25 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
     std::vector<Vertex> &to_list = caped ? cloak : v;
     Vertex a{ p.x, top, z, u0, v0, 0, 0.3f, 1, kMatSprite, 0, u0, v0, u1, v1 }, b{ p.x, bottom, z, u0, v1, 0, 0.3f, 1, kMatSprite, 0, u0, v0, u1, v1 };
     Vertex c{ p.x + p.size, bottom, z, u1, v1, 0, 0.3f, 1, kMatSprite, 0, u0, v0, u1, v1 }, d{ p.x + p.size, top, z, u1, v0, 0, 0.3f, 1, kMatSprite, 0, u0, v0, u1, v1 };
+    if (one) a.material = b.material = c.material = d.material = kMatSprite + 0.01f;
     if (p.wide) a.material = b.material = c.material = d.material = kMatSprite + 0.05f;
     if (p.glows) a.material = b.material = c.material = d.material = kMatSprite + 0.08f;
     a.lean = d.lean = p.base_y - p.y, b.lean = c.lean = p.base_y - p.y - p.size;
     // Place on the screen: the spot on the ground is seen by the camera, from there
     // on the figure is drawn as in the original.
     float fg = ground(p, p.foot_y), wx = p.foot_x, wy = fg * kStretch, wz = p.foot_y + fg;
+    if (one && style == 1) {  // the game walks in whole pixels, 1, 2, 1, 2: the middle of two steps moves evenly
+      now_at[p.figure] = { p.foot_x, p.foot_y };
+      const auto old = was_at_.find(p.figure);
+      if (old != was_at_.end() && std::hypot(old->second.first - p.foot_x, old->second.second - p.foot_y) < 6) wx += (old->second.first - p.foot_x) / 2, wz += (old->second.second - p.foot_y) / 2;
+    }
     float w = vp.m[3] * wx + vp.m[7] * wy + vp.m[11] * wz + vp.m[15];
     if (w < 40) continue;
     float sx = (vp.m[0] * wx + vp.m[4] * wy + vp.m[8] * wz + vp.m[12]) / w * 0.5f + 0.5f;
     float sy = (vp.m[1] * wx + vp.m[5] * wy + vp.m[9] * wz + vp.m[13]) / w * 0.5f + 0.5f;
-    float left = std::round(sx * width - p.foot_x * scale) + p.x * scale;
-    float up = std::round(sy * height + p.foot_y * scale) - p.y * scale;
+    const bool glide = one && style != 2;  // not bound to whole pixels
+    float left = (glide ? sx * width - p.foot_x * scale : std::round(sx * width - p.foot_x * scale)) + p.x * scale;
+    float up = (glide ? sy * height + p.foot_y * scale : std::round(sy * height + p.foot_y * scale)) - p.y * scale;
     a.nx = b.nx = left / width * 2 - 1, c.nx = d.nx = (left + p.size * scale) / width * 2 - 1;
     a.ny = d.ny = up / height * 2 - 1, b.ny = c.ny = (up - p.size * scale) / height * 2 - 1;
     // Its depth runs evenly along the figure, so that small and large pieces agree about it.
@@ -898,6 +990,7 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
     const float shift = (clip(0, g - t.height) / clip(3, g - t.height) * clip(3, g) - clip(0, g)) / vp.m[0];
     for (size_t k = first; k < v.size(); k++) v[k].x += shift, v[k].lean = -1 - t.cover;
   }
+  was_at_.swap(now_at);
   crown_first_ = (int)v.size();
   if (s.crown.on) {
     int top = 64, bottom = 0;
@@ -917,6 +1010,105 @@ void Renderer::UploadSprites(const Hd2dScene &s, const Mat4 &vp, int width, int 
   v.insert(v.end(), cloak.begin(), cloak.end()), cloak_count_ = (int)cloak.size();
   glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(Vertex), v.data(), GL_STREAM_DRAW);
   spr_count_ = (int)v.size(), ghosts_ = ghost_count;
+}
+
+void Renderer::PickStyle(int style) {
+  if (!scene_of_[style]) {
+    const std::string with = "#define STYLE " + std::to_string(style) + "\n";
+    auto styled = [&](std::string fs) { return fs.insert(fs.find('\n') + 1, with); };  // after the version
+    scene_of_[style] = new Shader(kSceneVs, styled(kSceneFs).c_str()), final_of_[style] = new Shader(kScreenVs, styled(kFinalFs).c_str());
+  }
+  if (style && !pattern_tex_) MakePattern();
+  scene_sh_ = scene_of_[style], final_sh_ = final_of_[style];
+}
+
+// A picture of 256 x 256 that repeats without a seam. r: the distance between the two closest of scattered points, 0 where
+// cells meet. g: fine clouds, b: coarse ones, both from 0 to 1.
+void Renderer::MakePattern() {
+  auto random = [](int x, int y, int what) { uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + (uint32_t)what * 974634777u; h = (h ^ (h >> 13)) * 1274126177u; return ((h ^ (h >> 16)) & 0xffff) / 65536.0f; };
+  auto cloud = [&](float x, float y, int cells, int what) {
+    x *= cells, y *= cells;
+    const int i = (int)x, k = (int)y;
+    float a = x - i, b = y - k;
+    a = a * a * (3 - 2 * a), b = b * b * (3 - 2 * b);
+    auto at = [&](int p, int q) { return random(p % cells, q % cells, what); };
+    return (at(i, k) * (1 - a) + at(i + 1, k) * a) * (1 - b) + (at(i, k + 1) * (1 - a) + at(i + 1, k + 1) * a) * b;
+  };
+  std::vector<uint8_t> px(256 * 256 * 4, 255);
+  const int kPoints = 10;
+  for (int y = 0; y < 256; y++)
+    for (int x = 0; x < 256; x++) {
+      const float u = (x + 0.5f) / 256, w = (y + 0.5f) / 256;
+      const float pu = std::fmod(u + 0.022f * cloud(u, w, 16, 5) + 1, 1.0f), pw = std::fmod(w + 0.022f * cloud(u, w, 16, 6) + 1, 1.0f);
+      float a = 9, b = 9;
+      for (int k = -1; k <= 1; k++)
+        for (int i = -1; i <= 1; i++) {
+          const int cx = (int)(pu * kPoints) + i, cy = (int)(pw * kPoints) + k, mx = (cx + kPoints) % kPoints, my = (cy + kPoints) % kPoints;
+          const float d = std::hypot(cx + 0.12f + 0.76f * random(mx, my, 1) - pu * kPoints, cy + 0.12f + 0.76f * random(mx, my, 2) - pw * kPoints);
+          if (d < a) b = a, a = d; else b = std::min(b, d);
+        }
+      const float fine = cloud(u, w, 32, 3) * 0.6f + cloud(u, w, 64, 4) * 0.4f, coarse = cloud(u, w, 8, 7) * 0.55f + cloud(u, w, 16, 8) * 0.30f + cloud(u, w, 32, 9) * 0.15f;
+      uint8_t *d = &px[(y * 256 + x) * 4];
+      d[0] = (uint8_t)(std::min(b - a, 1.0f) * 255), d[1] = (uint8_t)(fine * 255), d[2] = (uint8_t)(coarse * 255);
+    }
+  pattern_tex_ = MakeTexture(GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  glGenVertexArrays(1, &piece_vao_), glGenBuffers(1, &piece_vbo_);
+  glBindVertexArray(piece_vao_), glBindBuffer(GL_ARRAY_BUFFER, piece_vbo_);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr), glEnableVertexAttribArray(0);
+}
+
+void Renderer::DrawPieces(const Shader &sh, const std::vector<float> &v, int w, int h) {
+  glBindVertexArray(piece_vao_), glBindBuffer(GL_ARRAY_BUFFER, piece_vbo_);
+  glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STREAM_DRAW);
+  sh.Set("uSize", (float)w, (float)h), glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(v.size() / 2));
+}
+
+// What depends on the drawings of the land only: made again just for the tiles that changed. What is in the picture comes
+// first, the rest of a new area within the next pictures.
+void Renderer::PrepareLand(int style, float x, float y, float half_w, uint32_t grass) {
+  const int w = map_.wide(), h = map_.high();
+  if (!w || !h) return;
+  if (!soft_sh_) soft_sh_ = new Shader(kPieceVs, kSoftLandFs), slope_sh_ = new Shader(kPieceVs, kSlopeFs);
+  const float line = terrain_.indoors() ? 0.8f : -0.45f;  // out there thin dark lines give way, inside they are often all one sees of the floor
+  if (line != land_line_ || (grass != land_grass_ && style == 2)) land_line_ = line, land_grass_ = grass, map_.AllStale();
+  const int x0 = (int)((x - half_w) / 8), x1 = (int)((x + half_w) / 8), y0 = (int)((view_top_ - y) / 8) - 1, y1 = (int)((view_bottom_ - y) / 8) + 1;
+  glDisable(GL_DEPTH_TEST);
+  for (int k = style == 1 ? 0 : 1; k < 2; k++) {
+    const int times = k ? 1 : kLandFiner;
+    if (ground_[k].w != w * times || ground_[k].h != h * times) ground_[k].Resize(w * times, h * times, GL_RGBA8), map_.AllStale();
+    pieces_.clear(), map_.TakeStale(k + 1, x0, y0, x1, y1, 1500, &pieces_);
+    if (pieces_.empty()) continue;
+    ground_[k].Bind();
+    const Shader &sh = k ? *slope_sh_ : *soft_sh_;
+    sh.Use(), sh.Set("uTex", 0), BindTex(0, map_.tex());
+    if (k) sh.Set("uGrass", Vec3{ (grass & 255) / 255.0f, (grass >> 8 & 255) / 255.0f, (grass >> 16 & 255) / 255.0f });
+    else sh.Set("uTimes", (float)times), sh.Set("uLine", line);
+    DrawPieces(sh, pieces_, w, h);
+  }
+}
+
+// The figures larger, with smooth limits, and which way their surface faces.
+void Renderer::DrawFigures() {
+  const int w = 256 * kFiner, h = kCells / 4 * 64 * kFiner;
+  if (!figure_fbo_) {
+    figure_sh_ = new Shader(kPieceVs, kFigureFs);
+    glGenFramebuffers(1, &figure_fbo_), glBindFramebuffer(GL_FRAMEBUFFER, figure_fbo_);
+    for (int i = 0; i < 2; i++) {
+      figure_tex_[i] = MakeTexture(GL_LINEAR), glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, figure_tex_[i], 0);
+    }
+    const GLenum bufs[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(2, bufs);
+  }
+  if (!cells_) return;
+  pieces_.clear();
+  for (int i = 0; i < cells_; i++) { const float *b = cell_box_[i]; pieces_.insert(pieces_.end(), { b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[1], b[2], b[3], b[0], b[3] }); }
+  glDisable(GL_DEPTH_TEST), glBindFramebuffer(GL_FRAMEBUFFER, figure_fbo_), glViewport(0, 0, w, h);
+  glClearColor(0, 0, 0, 0), glClear(GL_COLOR_BUFFER_BIT);
+  figure_sh_->Use(), figure_sh_->Set("uSprites", 0), figure_sh_->Set("uFrom", 0.0f, cells_from_), figure_sh_->Set("uTimes", (float)kFiner), BindTex(0, sprite_tex_);
+  DrawPieces(*figure_sh_, pieces_, 256, kCells / 4 * 64);
 }
 
 void Renderer::UploadHud(const Hd2dScene &s) {
@@ -992,7 +1184,10 @@ void Renderer::DrawSprites(bool scene) {
     from = link_first_[i] + link_count_[i];
   }
   const int plain = spr_count_ - ghosts_ - cloak_count_;
+  const bool soft = scene && style_ == 1;  // their limits are not steps
+  if (soft) glEnablei(GL_BLEND, 0), glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
   if (plain > from) glDrawArrays(GL_TRIANGLES, from, plain - from);
+  if (soft) glDisable(GL_BLEND);
 }
 
 void Renderer::GatherLamps(const Hd2dScene &s, float time, float dt) {
@@ -1701,10 +1896,13 @@ GLuint Renderer::PostEffects(int rw, int rh, float aspect, float link_z) {
   blur_sh_->Set("uStep", 0.0f, 1.0f / ah), BindTex(0, ao2_.tex), Pass(ao_);
 
   dof_sh_->Use(), dof_sh_->Set("uTex", 0), dof_sh_->Set("uAux", 1), dof_sh_->Set("uAo", 2);
-  dof_sh_->Set("uFocus", link_z), dof_sh_->Set("uAspect", aspect), dof_sh_->Set("uStrength", 1.0f);
+  dof_sh_->Set("uFocus", link_z), dof_sh_->Set("uAspect", aspect), dof_sh_->Set("uStrength", style_ != 1 ? 1.0f : terrain_.indoors() ? 0.35f : 0.75f);
   BindTex(2, ao_.tex), BindTex(1, scene_aux_), BindTex(0, scene_color_), Pass(dof_);
 
-  GLuint src = dof_.tex;
+  return Bloom(rw, rh, dof_.tex);
+}
+
+GLuint Renderer::Bloom(int rw, int rh, GLuint src) {
   for (int i = 0; i < 3; i++) {
     int bw = std::max(rw >> (i + 2), 1), bh = std::max(rh >> (i + 2), 1);
     bloom_[i][0].Resize(bw, bh, GL_RGBA16F), bloom_[i][1].Resize(bw, bh, GL_RGBA16F);
@@ -1769,6 +1967,10 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   float time = std::chrono::duration<float>(now - start_).count();
   if (getenv("TIME")) time += (float)atof(getenv("TIME"));  // for checks: what happens later
   float aspect = (float)width / height;
+  const int style = style_ = std::min(std::max(g_hd2d_prefs.look, 0), kStyles);
+  struct Lens { bool &on, was; ~Lens() { on = was; } } lens_back{ filters_, filters_ };
+  if (style) filters_ = style == 1;  // the toy world is made of the same steps, the fine pixels need none of them
+  PickStyle(style);
 
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   glActiveTexture(GL_TEXTURE0);
@@ -1967,6 +2169,8 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   int rh = std::max((filters_ ? std::min(height, 1440) : height) * (coarse ? 50 : g_hd2d_prefs.sharp) / 100, 224), rw = rh == height ? width : (int)(rh * aspect + 0.5f);
   GatherLamps(s, time, dt);
   UploadSprites(s, vp, rw, rh);
+  if (style) PrepareLand(style, view_x - s.x0, (float)s.y0, half_w * 1.7f + 60, gc);
+  if (style == 1) DrawFigures();
 
   // 1. shadow map
   glEnable(GL_DEPTH_TEST), glDepthFunc(GL_LEQUAL), glDepthMask(GL_TRUE);
@@ -2027,7 +2231,12 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   scene_sh_->Set("uBounceColor", Vec3{ 0.15f, 0.16f, 0.15f });
   scene_sh_->Set("uLean", CardLean()), scene_sh_->Set("uTall", InTheAir()), scene_sh_->Set("uGrass", grass), scene_sh_->Set("uFog", fog);
   scene_sh_->Set("uFogStart", kDistance * 1.35f), scene_sh_->Set("uFogEnd", kDistance * 2.6f);
-  scene_sh_->Set("uRefine", g_hd2d_prefs.refine);
+  scene_sh_->Set("uRefine", style ? 0 : g_hd2d_prefs.refine);
+  if (style) {
+    const float cells[4] = { 0, cells_from_, 256, kCells / 4 * 64 };
+    scene_sh_->Set("uCells", cells), scene_sh_->Set("uSlope", 9), BindTex(9, ground_[1].tex), scene_sh_->Set("uPattern", 10), BindTex(10, pattern_tex_);
+    if (style == 1) scene_sh_->Set("uFigure", 6), scene_sh_->Set("uRelief", 7), scene_sh_->Set("uLand", 8), BindTex(6, figure_tex_[0]), BindTex(7, figure_tex_[1]), BindTex(8, ground_[0].tex);
+  }
   scene_sh_->Set("uFilters", filters_ ? 1.0f : 0.0f), scene_sh_->Set("uArea", shown);
   scene_sh_->Set("uShadow", 2), BindTex(2, shadow_tex_);
   scene_sh_->Set("uCover", 3), scene_sh_->Set("uCoverAt", (float)s.cover_x, (float)s.cover_y);
@@ -2069,7 +2278,8 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
     const Vec3 p{ s.focus_x, (ground + 10) * kStretch, s.focus_y + ground };
     const float w = Dot(p - eye, fwd), px = vp.m[0] * p.x + vp.m[4] * p.y + vp.m[8] * p.z + vp.m[12], py = vp.m[1] * p.x + vp.m[5] * p.y + vp.m[9] * p.z + vp.m[13];
     iris_at[0] = (px / w * 0.5f + 0.5f) * width, iris_at[1] = (py / w * 0.5f + 0.5f) * height;
-    scene_sh_->Set("uWindow", Vec3{ (px / w * 0.5f + 0.5f) * rw, (py / w * 0.5f + 0.5f) * rh, 34 * rh / (2 * half_h) });
+    rim_ = { (px / w * 0.5f + 0.5f) * rw, (py / w * 0.5f + 0.5f) * rh, 34 * rh / (2 * half_h) };
+    scene_sh_->Set("uWindow", rim_);
   }
   scene_sh_->Set("uLinkAt", Vec3{ s.focus_x, ground, s.focus_y }), scene_sh_->Set("uBelow", s.below && terrain_.UnderBridge(s.focus_x, s.focus_y - 4) ? 1.0f : 0.0f), scene_sh_->Set("uReveal", reveal_), scene_sh_->Set("uFront", 0.0f);
   SetLamps(*scene_sh_);
@@ -2111,7 +2321,7 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   glBindVertexArray(empty_vao_);
   const float lightest = std::max(day_.tint[0], std::max(day_.tint[1], day_.tint[2]));
   bloom_from_ = terrain_.indoors() ? 1.0f : 0.75f + 0.80f * std::pow(lightest, 2.2f);
-  GLuint bloom = filters_ ? PostEffects(rw, rh, aspect, link_z) : scene_color_;
+  GLuint bloom = filters_ ? PostEffects(rw, rh, aspect, link_z) : style == 2 ? Bloom(rw, rh, scene_color_) : scene_color_;
 
   glBindTexture(GL_TEXTURE_2D, scene_color_), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, coarse && !filters_ ? GL_NEAREST : GL_LINEAR);
   final_sh_->Use();
@@ -2126,8 +2336,12 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   final_sh_->Set("uSize", (float)width, (float)height);
   final_sh_->Set("uFlatAspect", (float)flat_w / flat_h);
   final_sh_->Set("uSharp", 4), final_sh_->Set("uAo", 5);
+  if (style) {
+    final_sh_->Set("uAux", 6), BindTex(6, style == 1 ? scene_aux_ : scene_color_), final_sh_->Set("uPattern", 7), BindTex(7, pattern_tex_), final_sh_->Set("uTime", time), final_sh_->Set("uInside", terrain_.indoors() ? 1.0f : 0.0f), final_sh_->Set("uAcross", std::fmod((view_x - view_y * 0.62f * std::sin(g_pitch)) / (2 * half_h), 6.25f)), final_sh_->Set("uWindow", reveal_ > 0 ? rim_ : Vec3{ -9, -9, 0 });
+    final_sh_->Set("uSun", terrain_.indoors() || s.rain || s.nowhere || !effects_on_ ? 0.0f : day_.shadow), final_sh_->Set("uShine", bloom != scene_color_ ? 1.0f : 0.0f);
+  }
   BindTex(5, filters_ ? ao_.tex : scene_color_), BindTex(4, scene_color_), BindTex(3, flat_tex), BindTex(2, hud_tex_), BindTex(1, bloom), BindTex(0, filters_ ? dof_.tex : scene_color_);
-  final_sh_->Set("uFilters", filters_ ? 1.0f : 0.0f), final_sh_->Set("uExposure", 0.88f), final_sh_->Set("uRefine", g_hd2d_prefs.refine);
+  final_sh_->Set("uFilters", filters_ ? 1.0f : 0.0f), final_sh_->Set("uExposure", 0.88f), final_sh_->Set("uRefine", style == 1 ? 8 : g_hd2d_prefs.refine);
   glBindFramebuffer(GL_FRAMEBUFFER, target), glViewport(0, 0, width, height);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   glActiveTexture(GL_TEXTURE0), glBindVertexArray(0);
