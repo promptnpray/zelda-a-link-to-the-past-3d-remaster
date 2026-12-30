@@ -64,7 +64,7 @@ void dma_reset(Dma* dma) {
 }
 
 void dma_saveload(Dma *dma, SaveLoadFunc *func, void *ctx) {
-  func(ctx, &dma->channel, sizeof(Dma) - offsetof(Dma, channel));
+  SAVELOAD_AFTER_POINTER(func, ctx, Dma, dma, channel, dmaBusy);
 }
 
 uint8_t dma_read(Dma* dma, uint16_t adr) {

@@ -16,6 +16,10 @@ extern "C" {
 #include "src/audio.h"
 #include "src/variables.h"
 #include "snes/ppu.h"
+#ifdef __EMSCRIPTEN__
+void WebPage(int what);  // web/engine.c: 0 full screen, 1 the controls
+void WebSaved(void);     // the page keeps the files in the browser
+#endif
 }
 
 Hd2dPrefs g_hd2d_prefs = { 1, 1, 1, 1, 1, 1, 0, 128, 1, 100, 0, 0, 0, 0, {}, 0, 0, 0, 0, -1 };
@@ -118,7 +122,11 @@ void Change(int row, int by) {  // by 0: the main button
   case kCamera: flip(p.camera); break;
   case kSoft: flip(p.soft); break;
   case kPicture: if (!by) g_page = 2, g_row = 0; return;
+#ifdef __EMSCRIPTEN__
+  case kFull: WebPage(0); return;  // the page does it
+#else
   case kFull: p.fullscreen = (p.fullscreen + (by < 0 ? kScreens - 1 : 1)) % kScreens; break;  // main.c looks at it
+#endif
   case kVolume: p.volume = by ? std::min(std::max(p.volume + by * 8, 0), 128) : p.volume ? 0 : 128; break;
   case kPlaces: flip(p.place_sound); break;
   case kMusic: if (MusicFiles()) flip(p.own_music), SwitchMusic(); break;
@@ -126,7 +134,11 @@ void Change(int row, int by) {  // by 0: the main button
   case kItems: flip(p.item_switch), ApplyItems(); break;
   case kGame: Hd2dLanguage_Step(by); return;
   case kLanguage: flip(p.german); break;
+#ifdef __EMSCRIPTEN__
+  case kKeyPage: if (!by) WebPage(1); return;
+#else
   case kKeyPage: if (!by) g_page = 1, g_row = 0; return;
+#endif
   case kDefaults: {
     if (by) return;
     const int german = p.german, full = p.fullscreen, game = p.game_language;
@@ -291,6 +303,9 @@ extern "C" void Hd2dSettings_Save(void) {
   for (int i = 0; i < 5; i++) fprintf(f, "tune%d %d\n", i, p.tune[i]);
   for (int i = 0; i < 12; i++) if (ControlKeyChanged(i)) fprintf(f, "key%d %d\n", i, GetControlKey(i));
   fclose(f);
+#ifdef __EMSCRIPTEN__
+  WebSaved();
+#endif
 }
 
 extern "C" void Hd2dSettings_Ask(void) {

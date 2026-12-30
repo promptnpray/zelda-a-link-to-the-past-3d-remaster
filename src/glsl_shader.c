@@ -1,5 +1,10 @@
+#ifndef __EMSCRIPTEN__  // shader files of the player are for the desktop only
 // This file is heavily influenced by Snes9x
+#ifdef __EMSCRIPTEN__
+#include "hd2d/web_gl.h"
+#else
 #include "third_party/gl_core/gl_core_3_1.h"
+#endif
 #include "glsl_shader.h"
 #include "util.h"
 #include "config.h"
@@ -656,4 +661,10 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
 
   gs->frame_count++;
 }
-
+#else
+#include "hd2d/web_gl.h"
+#include "types.h"
+#include "glsl_shader.h"
+GlslShader *GlslShader_CreateFromFile(const char *filename, bool opengl_es) { return NULL; }
+void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {}
+#endif

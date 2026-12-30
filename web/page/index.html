@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#101018">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Zelda 3 HD-2D</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<div id="touch" hidden>
+  <div id="cross"><i></i></div>
+  <div id="diamond"><b data-b="9">X</b><b data-b="1">Y</b><b data-b="8">A</b><b data-b="0">B</b></div>
+  <b data-b="10" class="shoulder left">L</b><b data-b="11" class="shoulder right">R</b>
+  <div id="middle"><b data-b="2">Select</b><b data-b="3">Start</b><b id="settings">Settings</b></div>
+</div>
+<main id="start">
+  <h1>Zelda 3 HD-2D</h1>
+  <p id="told">You need your own game file: <em>A Link to the Past (USA)</em>, .sfc or .smc. It stays in this browser and is not sent anywhere.</p>
+  <button id="play" hidden>Play</button>
+  <button id="choose" disabled>Choose the game file</button>
+  <input id="file" type="file" hidden>
+  <div id="keys">
+    <h2>Keys</h2>
+    <dl>
+      <dt>Arrows</dt><dd>walk</dd><dt>X</dt><dd>A: lift, dash</dd><dt>Z</dt><dd>B: sword</dd><dt>S</dt><dd>X: world map</dd><dt>A</dt><dd>Y: item</dd>
+      <dt>C, V</dt><dd>item before, next item</dd><dt>Enter</dt><dd>items</dd><dt>Right Shift</dt><dd>map and saving</dd><dt>Esc</dt><dd>settings</dd><dt>H, M, E, F</dt><dd>3D view, glow, effects, frame rate</dd>
+    </dl>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

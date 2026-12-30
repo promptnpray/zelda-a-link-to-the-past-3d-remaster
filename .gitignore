@@ -35,6 +35,8 @@ __pycache__
 /hd2d/*.o
 /.venv/
 /release/
+/web/dist/
+/web/.obj/
 /first_start.log
 /saves/hd2d_*.txt
 /zelda3_language_*.dat

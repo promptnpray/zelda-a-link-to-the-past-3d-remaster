@@ -1,5 +1,9 @@
 // HD-2D view: draws the game world as a lit 3D miniature with upright pixel art figures.
+#ifdef __EMSCRIPTEN__
+#include "hd2d/web_gl.h"
+#else
 #include "third_party/gl_core/gl_core_3_1.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -10,6 +14,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <unordered_map>
 
 #include "hd2d/clock.h"
 #include "hd2d/drama.h"
@@ -23,6 +28,13 @@
 #include "hd2d/stage.h"
 #include "hd2d/terrain.h"
 
+// How much a device can do, chosen by the page while it plays (web/page/speed.js)
+extern "C" {
+int g_hd2d_scale = 100;  // of the pixels of the 3D picture in each direction, in percent
+int g_hd2d_lite;         // smaller shadows and targets
+int g_hd2d_slim;         // the scene has no second target
+int g_hd2d_covers;       // the 3D view fills the whole picture, the original one need not be drawn
+}
 namespace hd2d {
 namespace {
 
@@ -76,16 +88,22 @@ float CardLean() { return std::tan(g_pitch - kUpright); }
 // The original draws what is in the air so many pixels higher. How high that is in the world depends on the camera.
 float InTheAir() { return std::cos(kUsualPitch) / std::cos(g_pitch); }
 const Vec3 kSunDir = Normalize({ -0.62f, 1.0f, 0.38f });
-const int kShadowSize = 2048;
+int g_shadow_size = 2048;
 
 // ---------------------------------------------------------------- GL helpers --
 class Shader {
 public:
   Shader(const char *vs, const char *fs) {
     id_ = glCreateProgram();
+    bool white = false;
     for (int i = 0; i < 2; i++) {
       GLuint s = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
       const char *src = i ? fs : vs;
+#ifdef __EMSCRIPTEN__
+      std::string es = std::string("#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow; precision highp sampler2DArrayShadow;\n") + (strchr(src, '\n') + 1);
+      if (const size_t at = es.find("uTint = vec3(1)"); at != std::string::npos) es.replace(at + 5, 10, ""), white = true;  // no first values there
+      src = es.c_str();
+#endif
       glShaderSource(s, 1, &src, nullptr);
       glCompileShader(s);
       Check(s, false);
@@ -94,6 +112,7 @@ public:
     }
     glLinkProgram(id_);
     Check(id_, true);
+    if (white) glUseProgram(id_), glUniform3f(Loc("uTint"), 1, 1, 1);
   }
   void Use() const { glUseProgram(id_); }
   void Set(const char *n, int v) const { glUniform1i(Loc(n), v); }
@@ -107,7 +126,12 @@ public:
   void Set2(const char *n, const float *v, int count) const { if (count) glUniform2fv(Loc(n), count, v); }
   void Set(const char *n, const Mat4 &m) const { glUniformMatrix4fv(Loc(n), 1, GL_FALSE, m.m); }
 private:
-  GLint Loc(const char *n) const { return glGetUniformLocation(id_, n); }
+  // Asking the driver by name for each value of each picture is slow in a browser
+  mutable std::unordered_map<std::string, GLint> at_;
+  GLint Loc(const char *n) const {
+    const auto found = at_.find(n);
+    return found != at_.end() ? found->second : at_[n] = glGetUniformLocation(id_, n);
+  }
   static void Check(GLuint id, bool program) {
     GLint ok = 0;
     char log[2048] = "";
@@ -115,7 +139,9 @@ private:
     if (ok) return;
     program ? glGetProgramInfoLog(id, sizeof(log), nullptr, log) : glGetShaderInfoLog(id, sizeof(log), nullptr, log);
     fprintf(stderr, "hd2d shader error: %s\n", log);
+#ifndef __EMSCRIPTEN__  // the page falls back to the 2D view, see web/engine.c
     exit(1);
+#endif
   }
  public:
   GLuint id() const { return id_; }
@@ -142,7 +168,7 @@ struct Target {
     w = nw, h = nh;
     if (!fbo) glGenFramebuffers(1, &fbo), tex = MakeTexture(GL_LINEAR);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, format == GL_R8 ? GL_RED : GL_RGBA, format == GL_R8 || format == GL_RGBA8 ? GL_UNSIGNED_BYTE : GL_FLOAT, nullptr);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
   }
@@ -473,6 +499,20 @@ private:
   std::vector<uint16_t> cover_from_;  // what cover_tex_ was made of
   GLuint sprite_tex_, hud_tex_, shadow_fbo_, shadow_tex_;
   GLuint scene_fbo_ = 0, scene_color_, scene_aux_, scene_depth_;
+  // The land in tiles, so that only what can be seen goes to the graphics chip. In `order_`: the points of all tiles,
+  // layer by layer, then indoors those of each pass of walls. A corner that comes again right away is named only once.
+  void SortLand(const std::vector<std::pair<int, int>> &changed);
+  void DrawLand(int layer, bool shadow, bool nearest_first);
+  struct Tile { uint32_t first, count; Vec3 lo, hi; };
+  std::vector<Tile> tiles_[3];
+  std::vector<uint32_t> order_, passes_, place_;
+  uint32_t pass_at_[11] = {}, sent_ = 0, room_for_ = 0;
+  GLuint order_ebo_ = 0;
+  Mat4 cull_;
+  Vec3 cull_sun_;
+  bool scene_slim_ = false, shadow_old_ = true;
+  int shadow_is_ = 2048;
+  Mat4 shadow_light_;
   GLuint warp_fbo_ = 0, warp_color_, warp_aux_;
   int warp_w_ = 0, warp_h_ = 0;
   bool warp_ = false, nowhere_ = false;
@@ -539,14 +579,14 @@ void Renderer::Init() {
   effects_.Init(rain_sh_, rain_vao_, rain_vbo_);
   sprite_tex_ = MakeTexture(GL_NEAREST), hud_tex_ = MakeTexture(GL_NEAREST);
   shadow_tex_ = MakeTexture(GL_LINEAR);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, kShadowSize, kShadowSize, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, g_shadow_size, g_shadow_size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
   glGenTextures(1, &key_tex_), glBindTexture(GL_TEXTURE_2D_ARRAY, key_tex_);
   for (GLenum side : { GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T }) glTexParameteri(GL_TEXTURE_2D_ARRAY, side, GL_CLAMP_TO_EDGE);
   for (GLenum size : { GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER }) glTexParameteri(GL_TEXTURE_2D_ARRAY, size, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE), glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
-  glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, 1, 1, kHd2dKeys, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+  glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, 1, 1, kHd2dKeys, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
   glGenFramebuffers(1, &shadow_fbo_);
   glBindFramebuffer(GL_FRAMEBUFFER, shadow_fbo_);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadow_tex_, 0);
@@ -1322,7 +1362,7 @@ void Renderer::DrawKeyShadows() {
   if (!key_fbo_) {
     glGenFramebuffers(1, &key_fbo_);
     glActiveTexture(GL_TEXTURE0 + 5), glBindTexture(GL_TEXTURE_2D_ARRAY, key_tex_);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, kKeySize, kKeySize, kHd2dKeys, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, kKeySize, kKeySize, kHd2dKeys, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
   }
   glBindFramebuffer(GL_FRAMEBUFFER, key_fbo_), glDrawBuffer(GL_NONE), glReadBuffer(GL_NONE), glViewport(0, 0, kKeySize, kKeySize);
   shadow_sh_->Use(), shadow_sh_->Set("uDotted", 1.0f);  // the figures have their own shadows, see unshaded()
@@ -1409,7 +1449,7 @@ void Renderer::DrawCloak(const Shader &then) {
   const int rw = scene_w_, rh = scene_h_;
   if (!behind_) behind_ = MakeTexture(GL_NEAREST);
   glActiveTexture(GL_TEXTURE0), glBindTexture(GL_TEXTURE_2D, behind_);
-  glReadBuffer(GL_COLOR_ATTACHMENT0), glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 0, 0, rw, rh, 0);
+  glReadBuffer(GL_COLOR_ATTACHMENT0), glCopyTexImage2D(GL_TEXTURE_2D, 0, scene_slim_ ? GL_R11F_G11F_B10F : GL_RGBA16F, 0, 0, rw, rh, 0);
   cloak_sh_->Use(), cloak_sh_->Set("uBehind", 0), cloak_sh_->Set("uSprites", 1), cloak_sh_->Set("uFrom", cloak_from_[0], cloak_from_[1]);
   cloak_sh_->Set("uTime", cloak_time_), cloak_sh_->Set("uOn", cloak_), cloak_sh_->Set("uMoves", cloak_moves_), cloak_sh_->Set("uFilters", filters_ ? 1.0f : 0.0f);
   cloak_sh_->Set("uDot", std::max(std::round(rh / (2 * kTanHalfFov * kDistance)), 1.0f));
@@ -1418,6 +1458,146 @@ void Renderer::DrawCloak(const Shader &then) {
   glBindVertexArray(spr_vao_), glDrawArrays(GL_TRIANGLES, spr_count_ - cloak_count_, cloak_count_);
   glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   then.Use(), BindTex(1, sprite_tex_), BindTex(0, map_.tex());
+}
+
+void Renderer::SortLand(const std::vector<std::pair<int, int>> &changed) {
+  const auto &v = terrain_.vertices();
+  glBindVertexArray(map_vao_);
+  if (!order_ebo_) glGenBuffers(1, &order_ebo_);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, order_ebo_);
+  const uint32_t kNear = 48;  // how far back a corner is looked for
+  if (!changed.empty() && !terrain_.indoors() && place_.size() == v.size()) {
+    // Something was cut or lifted: its points get new ones in the spare room at the end, the old may belong to others too.
+    std::vector<Vertex> more;
+    size_t need = 0;
+    for (const auto &c : changed) need += c.second - c.first;
+    if (sent_ + need <= room_for_) {
+      for (const auto &c : changed)
+        for (int k = c.first; k < c.second; k++) {
+          const uint32_t at = place_[k];
+          if (at == ~0u) continue;
+          if (more.empty() || memcmp(&more.back(), &v[k], sizeof(Vertex))) more.push_back(v[k]);
+          order_[at] = sent_ + (uint32_t)more.size() - 1, glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, at * sizeof(uint32_t), sizeof(uint32_t), &order_[at]);
+        }
+      glBindBuffer(GL_ARRAY_BUFFER, map_vbo_);
+      if (!more.empty()) glBufferSubData(GL_ARRAY_BUFFER, sent_ * sizeof(Vertex), more.size() * sizeof(Vertex), more.data());
+      sent_ += (uint32_t)more.size();
+      glBindVertexArray(0);
+      return;
+    }
+  }
+  const bool outside = !terrain_.indoors();
+  std::vector<Vertex> own_points;  // outdoors only these are sent, a third of all
+  if (outside) own_points.reserve(v.size() / 2);
+  // Which tile each triangle lies in
+  const float kTile = 96;
+  float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f;
+  for (const Vertex &p : v) x0 = std::min(x0, p.x), z0 = std::min(z0, p.z), x1 = std::max(x1, p.x), z1 = std::max(z1, p.z);
+  const int nx = std::min(std::max((int)((x1 - x0) / kTile) + 1, 1), 64), nz = std::min(std::max((int)((z1 - z0) / kTile) + 1, 1), 64);
+  order_.clear(), order_.reserve(v.size()), place_.assign(v.size(), ~0u);
+  std::vector<uint16_t> in;
+  std::vector<uint32_t> many;
+  for (int layer = 0; layer < Terrain::kLayers; layer++) {
+    GLint first;
+    GLsizei count;
+    terrain_.Rows(layer, -1e6f, 1e6f, &first, &count);
+    std::vector<Tile> &tiles = tiles_[layer];
+    tiles.assign(nx * nz * 2, Tile{ 0, 0, { 1e9f, 1e9f, 1e9f }, { -1e9f, -1e9f, -1e9f } });
+    in.resize(count / 3);
+    for (int t = 0; t < count / 3; t++) {
+      const Vertex *p = &v[first + t * 3];
+      const int x = std::min(std::max((int)(((p[0].x + p[1].x + p[2].x) / 3 - x0) / kTile), 0), nx - 1), z = std::min(std::max((int)(((p[0].z + p[1].z + p[2].z) / 3 - z0) / kTile), 0), nz - 1);
+      const bool blade = p[0].material == kMatBlade;  // kept apart, they cast no shadows
+      Tile &tile = tiles[in[t] = (uint16_t)(z * nx + x + (blade ? 0 : nx * nz))];
+      tile.count += 3;
+      for (int k = 0; k < 3; k++) {
+        tile.lo = { std::min(tile.lo.x, p[k].x), std::min(tile.lo.y, p[k].y), std::min(tile.lo.z, p[k].z) };
+        tile.hi = { std::max(tile.hi.x, p[k].x), std::max(tile.hi.y, p[k].y + std::max(p[k].lean, 0.0f)), std::max(tile.hi.z, p[k].z) };
+      }
+    }
+    many.assign(tiles.size(), 0);
+    uint32_t at = (uint32_t)order_.size();
+    for (size_t i = 0; i < tiles.size(); i++) tiles[i].first = many[i] = at, at += tiles[i].count;
+    order_.resize(at);
+    // The same corner right before? A table with one place for each sum is enough
+    uint32_t seen[256], slot[256] = {};
+    std::fill(seen, seen + 256, ~0u);
+    for (uint32_t k = first, end = first + count / 3 * 3; k < end; k++) {
+      const uint32_t *w = (const uint32_t *)&v[k];
+      uint32_t sum = w[0] * 31 + w[1] * 1009 + w[2] * 9176263 + w[3] * 7 + w[4] * 131 + w[5] * 65599 + w[7] * 257;
+      sum = (sum ^ sum >> 15 ^ sum >> 23) & 255;
+      uint32_t &s = seen[sum], own = k;
+      if (s != ~0u && k - s <= kNear && in[(s - first) / 3] == in[(k - first) / 3] && !memcmp(&v[s], &v[k], sizeof(Vertex))) own = outside ? slot[sum] : s;
+      else {
+        s = k;
+        if (outside) own = slot[sum] = (uint32_t)own_points.size(), own_points.push_back(v[k]);
+      }
+      const uint32_t to = many[in[(k - first) / 3]]++;
+      order_[to] = own, place_[k] = to;
+    }
+  }
+  glBindBuffer(GL_ARRAY_BUFFER, map_vbo_);
+  if (outside) {
+    sent_ = (uint32_t)own_points.size(), room_for_ = sent_ + 12000;
+    own_points.resize(room_for_);
+    glBufferData(GL_ARRAY_BUFFER, room_for_ * sizeof(Vertex), own_points.data(), GL_DYNAMIC_DRAW);
+  } else {
+    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(Vertex), v.data(), GL_DYNAMIC_DRAW);
+  }
+  // Indoors, the same rule as in the vertex shader of the scene: `pass` there.
+  passes_.clear();
+  if (terrain_.indoors())
+    for (int pass = 0; pass < 5; pass++)
+      for (int layer = 0; layer < 2; layer++) {
+        GLint first;
+        GLsizei count;
+        terrain_.Rows(layer, -1e6f, 1e6f, &first, &count);
+        pass_at_[pass * 2 + layer] = (uint32_t)passes_.size();
+        for (GLint i = first; i + 2 < first + count; i += 3) {
+          bool here = false;
+          for (int k = 0; k < 3; k++) {
+            const float m = v[i + k].material;
+            here |= pass == (m > 0.01f && m < 0.03f ? 1 : m > 0.14f && m < 0.16f ? (v[i + k].nx > 0.5f ? 4 : 2) : m > 0.24f && m < 0.26f ? 3 : 0);
+          }
+          if (here) for (int k = 0; k < 3; k++) passes_.push_back(i + k);
+        }
+      }
+  pass_at_[10] = (uint32_t)passes_.size();
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, (order_.size() + passes_.size()) * sizeof(uint32_t), passes_.empty() ? order_.data() : nullptr, GL_DYNAMIC_DRAW);
+  if (!order_.empty() && !passes_.empty()) glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, order_.size() * sizeof(uint32_t), order_.data());
+  if (!passes_.empty()) glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, order_.size() * sizeof(uint32_t), passes_.size() * sizeof(uint32_t), passes_.data());
+  glBindVertexArray(0);
+}
+
+// The tiles in sight. For the shadows: those whose shadow may fall on what is in sight.
+void Renderer::DrawLand(int layer, bool shadow, bool nearest_first) {
+  const std::vector<Tile> &tiles = tiles_[layer];
+  const float kRoom = 40;  // wind, leaning cards, waves
+  uint32_t from = 0, end = 0;
+  auto flush = [&] {
+    if (end > from) glDrawElements(GL_TRIANGLES, (GLsizei)(end - from), GL_UNSIGNED_INT, (void *)(from * sizeof(uint32_t)));
+    from = end = 0;
+  };
+  for (size_t n = shadow && !nearest_first ? tiles.size() / 2 : 0, last = shadow && nearest_first ? tiles.size() / 2 : tiles.size(); n < last; n++) {
+    const Tile &t = tiles[nearest_first ? tiles.size() - 1 - n : n];
+    if (!t.count) continue;
+    Vec3 lo{ t.lo.x - kRoom, t.lo.y * kStretch - kRoom, t.lo.z - kRoom }, hi{ t.hi.x + kRoom, t.hi.y * kStretch + kRoom, t.hi.z + kRoom };
+    if (shadow && cull_sun_.y > 0.05f) {
+      const float far = (hi.y - lo.y + 60) / cull_sun_.y, dx = -cull_sun_.x * far, dz = -cull_sun_.z * far;
+      lo.x += std::min(dx, 0.0f), hi.x += std::max(dx, 0.0f), lo.z += std::min(dz, 0.0f), hi.z += std::max(dz, 0.0f), lo.y -= 60;
+    }
+    int out[5] = {};
+    for (int k = 0; k < 8; k++) {
+      const float x = k & 1 ? hi.x : lo.x, y = k & 2 ? hi.y : lo.y, z = k & 4 ? hi.z : lo.z;
+      const float cx = cull_.m[0] * x + cull_.m[4] * y + cull_.m[8] * z + cull_.m[12], cy = cull_.m[1] * x + cull_.m[5] * y + cull_.m[9] * z + cull_.m[13], cw = cull_.m[3] * x + cull_.m[7] * y + cull_.m[11] * z + cull_.m[15];
+      out[0] += cx < -cw, out[1] += cx > cw, out[2] += cy < -cw, out[3] += cy > cw, out[4] += cw <= 0;
+    }
+    if (out[0] == 8 || out[1] == 8 || out[2] == 8 || out[3] == 8 || out[4] == 8) continue;
+    if (nearest_first) { from = t.first, end = t.first + t.count, flush(); continue; }
+    if (t.first != end) flush(), from = t.first;
+    end = t.first + t.count;
+  }
+  flush();
 }
 
 void Renderer::DrawGeometry(const Shader &sh) {
@@ -1435,28 +1615,35 @@ void Renderer::DrawGeometry(const Shader &sh) {
   if (!room) {
     const bool open = &sh == scene_sh_ && reveal_ > 0;
     if (open) glEnable(GL_STENCIL_TEST), glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE), glStencilFunc(GL_ALWAYS, 1, 7), sh.Set("uFront", 1.0f);
-    if (terrain_.woods()) {  // the nearest trees first: then nothing is worked out for what they hide
-      std::vector<GLint> from;
-      std::vector<GLsizei> many;
-      terrain_.RowsFromFront(2, view_top_, view_bottom_, &from, &many);
-      if (!nowhere_ && !from.empty()) glMultiDrawArrays(GL_TRIANGLES, from.data(), many.data(), (GLsizei)from.size());
-      count[2] = 0;
+    const bool shadow = &sh != scene_sh_;
+    if (!nowhere_) {
+      if (terrain_.woods()) DrawLand(2, shadow, true);  // the nearest trees first: then nothing is worked out for what they hide
+      DrawLand(0, shadow, false), DrawLand(1, shadow, false);
+      if (!terrain_.woods()) DrawLand(2, shadow, false);
     }
-    glMultiDrawArrays(GL_TRIANGLES, first, count, Terrain::kLayers);
     DrawSprites(&sh == scene_sh_);
     if (&sh == scene_sh_) DrawCloak(sh);
     if (open) DrawFront(sh, first, count), glDisable(GL_STENCIL_TEST);
     if (&sh == scene_sh_) LookForLink(sh);
     return;
   }
+  // Each kind of wall comes in a pass of its own. Only its own triangles go there: sending the whole room every
+  // time, for the shader to throw most of it away, is what small graphics chips suffer from.
+  auto part = [&](int pass) {
+    for (int i = 0; i < 2; i++) {
+      const auto a = passes_.begin() + pass_at_[pass * 2 + i], b = passes_.begin() + pass_at_[pass * 2 + i + 1];
+      const auto lo = std::lower_bound(a, b, (uint32_t)first[i]), hi = std::lower_bound(lo, b, (uint32_t)(first[i] + count[i]));
+      if (hi > lo) glDrawElements(GL_TRIANGLES, (GLsizei)(hi - lo), GL_UNSIGNED_INT, (void *)((order_.size() + (lo - passes_.begin())) * sizeof(uint32_t)));
+    }
+  };
   // The southern walls of a room stand between us and the floor behind them. They come last and
   // leave out every pixel where a figure can be seen. Things show through them.
   // In the stencil: 0 nothing but the pattern far below, 2 the room, 3 a figure, 6 a thing.
   glEnable(GL_STENCIL_TEST), glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
   glStencilFunc(GL_ALWAYS, 0, 3), sh.Set("uSouth", 3.0f);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(3);
   glStencilFunc(GL_ALWAYS, 2, 3), sh.Set("uSouth", 0.0f), sh.Set("uFront", reveal_ > 0 ? 1.0f : 0.0f);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(0);
   glStencilFunc(GL_ALWAYS, 6, 7);
   glDrawArrays(GL_TRIANGLES, first[2], count[2]);
   glStencilFunc(GL_ALWAYS, 3, 7);
@@ -1467,27 +1654,27 @@ void Renderer::DrawGeometry(const Shader &sh) {
   // Around Link they are nearly gone.
   sh.Set("uSouth", 1.0f), sh.Set("uGlass", 1.0f), sh.Set("uWallTop", terrain_.wall_top()), glStencilFunc(GL_EQUAL, 2, 5);
   glEnablei(GL_BLEND, 0), glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  glBindVertexArray(map_vao_), glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  glBindVertexArray(map_vao_), part(1);
   sh.Set("uGlass", 0.6f), glStencilFunc(GL_EQUAL, 6, 5);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(1);
   // Last the pattern around the room: over them, but one can see through it.
   glStencilFunc(GL_EQUAL, 0, 5), glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
   sh.Set("uSouth", 2.0f), sh.Set("uGlass", 1.0f);
   glEnable(GL_BLEND), glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA), glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(2);
   sh.Set("uGlass", 0.65f), glStencilFunc(GL_EQUAL, 1, 1);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(2);
   glStencilFunc(GL_EQUAL, 4, 4);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(2);
   // Right behind a southern edge: closed where nothing is below.
   sh.Set("uSouth", 4.0f), sh.Set("uGlass", 1.0f), glStencilFunc(GL_EQUAL, 0, 3);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(4);
   sh.Set("uGlass", 0.8f), glStencilFunc(GL_EQUAL, 2, 7);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(4);
   sh.Set("uGlass", 0.4f), glStencilFunc(GL_EQUAL, 6, 7);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(4);
   sh.Set("uGlass", 0.25f), glStencilFunc(GL_EQUAL, 3, 3);
-  glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+  part(4);
   glDisable(GL_BLEND), glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   sh.Set("uSouth", 0.0f), glDisable(GL_STENCIL_TEST);
 }
@@ -1496,7 +1683,8 @@ void Renderer::DrawGeometry(const Shader &sh) {
 void Renderer::DrawFront(const Shader &sh, const GLint *first, const GLsizei *count) {
   glBindVertexArray(map_vao_);
   auto draw = [&](float front) {
-    sh.Set("uFront", front), glMultiDrawArrays(GL_TRIANGLES, first, count, Terrain::kLayers);
+    sh.Set("uFront", front);
+    if (!nowhere_) for (int i = 0; i < Terrain::kLayers; i++) DrawLand(i, false, false);
     if (crown_count_) glBindVertexArray(spr_vao_), glDrawArrays(GL_TRIANGLES, crown_first_, crown_count_), glBindVertexArray(map_vao_);
   };
   glStencilFunc(GL_ALWAYS, 0, 7), glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP), glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -1519,6 +1707,9 @@ void Renderer::LookForLink(const Shader &sh) {
     glGetQueryObjectuiv(seen_[1], GL_QUERY_RESULT_AVAILABLE, &done);
     if (done) {
       glGetQueryObjectuiv(seen_[0], GL_QUERY_RESULT, &all), glGetQueryObjectuiv(seen_[1], GL_QUERY_RESULT, &below);
+#ifdef __EMSCRIPTEN__
+      all = all != 0, below = all && !below;
+#endif
       // The flames of a spell in front of him do not count.
       if (!grand_ && haze_ <= 0) hidden_ = all > 0 && below > all * (hidden_ ? 0.12f : 0.25f), asked_ = false;
     }
@@ -1531,9 +1722,17 @@ void Renderer::LookForLink(const Shader &sh) {
   glDisable(GL_STENCIL_TEST), glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE), glDepthMask(GL_FALSE);
   glBindVertexArray(spr_vao_), sh.Set("uNudge", 0.0012f);  // his own pieces, one behind the other, do not count
   for (int k = 0; k < 2; k++) {
+#ifdef __EMSCRIPTEN__  // a browser only says whether there was a pixel, so the second question is: can one be seen?
+    glDepthFunc(k ? GL_LEQUAL : GL_ALWAYS), glBeginQuery(GL_ANY_SAMPLES_PASSED, seen_[k]);
+#else
     glDepthFunc(k ? GL_GREATER : GL_ALWAYS), glBeginQuery(GL_SAMPLES_PASSED, seen_[k]);
+#endif
     glMultiDrawArrays(GL_TRIANGLES, link_first_.data(), link_count_.data(), (GLsizei)link_first_.size());
+#ifdef __EMSCRIPTEN__
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+#else
     glEndQuery(GL_SAMPLES_PASSED);
+#endif
   }
   sh.Set("uNudge", 0.0f), glDepthFunc(GL_LEQUAL), glDepthMask(GL_TRUE), glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   if (stencil) glEnable(GL_STENCIL_TEST);
@@ -1650,7 +1849,11 @@ void Renderer::DrawSpray(const Hd2dScene &s, const Mat4 &vp, float time, int rw,
 }
 
 void Renderer::DrawMotes(const Mat4 &vp, const Vec3 &at, float time, int rh) {
-  glEnable(GL_BLEND), glBlendFunc(GL_ONE, GL_ONE), glDepthMask(GL_FALSE), glEnable(0x8642 /* GL_PROGRAM_POINT_SIZE */);
+  glEnable(GL_BLEND), glBlendFunc(GL_ONE, GL_ONE), glDepthMask(GL_FALSE);
+#ifndef __EMSCRIPTEN__
+  glEnable(0x8642 /* GL_PROGRAM_POINT_SIZE */);  // a browser always does it
+#endif
+
   glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
   mote_sh_->Use(), mote_sh_->Set("uViewProj", vp), mote_sh_->Set("uTime", time), mote_sh_->Set("uCenter", at);
   mote_sh_->Set("uSize", rh * 1.6f), mote_sh_->Set("uColor", Vec3{ 0.62f * day_.tint[0], 0.56f * day_.tint[1], 0.32f * day_.tint[2] });
@@ -1760,6 +1963,10 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   const float pitch = in_land_ || s.staged ? kUsualPitch : (41.0f + g_hd2d_prefs.angle) * 3.14159f / 180;
   if (in_land_ || instant_ || !have_ground_ || std::fabs(pitch - g_pitch) < 0.002f) g_pitch = pitch;
   else g_pitch += (pitch - g_pitch) * (1 - std::exp(-dt / 0.07f));
+  // The original picture was left out as nobody would have seen it, but now it is needed. The last picture stays for
+  // one more moment, the next one has everything.
+  if (g_hd2d_covers && mix_ < 1) { g_hd2d_covers = 0; return true; }
+  g_hd2d_covers = mix_ >= 1 && width >= 16 && height >= 16;
   if (mix_ <= 0 || width < 16 || height < 16) {
     Hd2dFar_SetView(nullptr);
     return false;
@@ -1775,12 +1982,16 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   glDisable(GL_BLEND), glDisable(GL_CULL_FACE), glDisable(GL_SCISSOR_TEST);
   // The painted leaves of some woods face the camera. They are made again once it has come to rest.
   const bool turned = terrain_.leaves() && std::fabs(terrain_.leaf_pitch() - pitch) > 0.001f && g_pitch == pitch;
-  if (terrain_version_ != s.map_version || turned) {
+  static int lite = 0;
+  const bool other = lite != g_hd2d_lite;  // the land is less fine there
+  lite = g_hd2d_lite;
+  const bool rebuilt = terrain_version_ != s.map_version || turned || other;
+  std::vector<std::pair<int, int>> changed;  // stays empty if all of it is new
+  if (rebuilt) {
     terrain_version_ = s.map_version;
-    std::vector<std::pair<int, int>> changed;
-    if (!turned && !getenv("FULL") && terrain_.Clear(s, &changed)) {
+    if (!turned && !other && !getenv("FULL") && terrain_.Clear(s, &changed)) {
       glBindBuffer(GL_ARRAY_BUFFER, map_vbo_);
-      for (const auto &c : changed) glBufferSubData(GL_ARRAY_BUFFER, c.first * sizeof(Vertex), (c.second - c.first) * sizeof(Vertex), terrain_.vertices().data() + c.first);
+      if (s.indoors) for (const auto &c : changed) glBufferSubData(GL_ARRAY_BUFFER, c.first * sizeof(Vertex), (c.second - c.first) * sizeof(Vertex), terrain_.vertices().data() + c.first);
     } else {
     // Another area counts its heights from another level. Nobody shall see that.
     float before = terrain_.GroundAt(s.focus_x, s.focus_y, s.below);
@@ -1788,11 +1999,10 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
     terrain_.Build(s);
     before = terrain_.GroundAt(s.focus_x, s.focus_y, s.below) - before;
     smooth_ground_ += before, link_h_ += before;
-    const auto &v = terrain_.vertices();
-    glBindBuffer(GL_ARRAY_BUFFER, map_vbo_);
-    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(Vertex), v.data(), GL_DYNAMIC_DRAW);
+    changed.clear();
     }
   }
+  if (rebuilt) SortLand(changed), shadow_old_ = true;
   in_mouth_ = s.in_mouth, warp_ = s.warp, nowhere_ = s.nowhere;
   map_.Update(s, terrain_.spare(), terrain_.painted());  // after the terrain, which knows the spare cells
   map_.Flow(s, time);
@@ -1965,35 +2175,52 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   const bool coarse = grand_ && g_hd2d_prefs.sharp > 50 &&
                       (height >= 1400 || (height >= 1000 && std::round(height / (2 * kTanHalfFov * kDistance)) == 2 * std::round(height / 2 / (2 * kTanHalfFov * kDistance))));
   int rh = std::max((filters_ ? std::min(height, 1440) : height) * (coarse ? 50 : g_hd2d_prefs.sharp) / 100, 224), rw = rh == height ? width : (int)(rh * aspect + 0.5f);
+  if (g_hd2d_scale < 100) rh = std::max(rh * g_hd2d_scale / 100, 224), rw = (int)(rh * aspect + 0.5f);
   GatherLamps(s, time, dt);
   UploadSprites(s, vp, rw, rh);
 
-  // 1. shadow map
+  // 1. shadow map. A small device draws a smaller one, and only for every second picture
+  if (const int size = g_hd2d_lite ? 1024 : 2048; size != shadow_is_) {
+    shadow_is_ = g_shadow_size = size, shadow_old_ = true;
+    glBindTexture(GL_TEXTURE_2D, shadow_tex_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+  }
+  cull_ = vp, cull_sun_ = sun;
+  shadow_old_ |= !g_hd2d_lite || instant_ || drama.flash > 0;
+  if (!shadow_old_) light = shadow_light_;
+  const bool draw_shadow = shadow_old_;
+  shadow_old_ = !shadow_old_, shadow_light_ = light;
   glEnable(GL_DEPTH_TEST), glDepthFunc(GL_LEQUAL), glDepthMask(GL_TRUE);
-  glBindFramebuffer(GL_FRAMEBUFFER, shadow_fbo_), glViewport(0, 0, kShadowSize, kShadowSize);
+  if (draw_shadow) {
+  glBindFramebuffer(GL_FRAMEBUFFER, shadow_fbo_), glViewport(0, 0, g_shadow_size, g_shadow_size);
   glClear(GL_DEPTH_BUFFER_BIT);
   shadow_sh_->Use(), shadow_sh_->Set("uDotted", terrain_.indoors() ? 1.0f : 0.0f), shadow_sh_->Set("uLight", light), shadow_sh_->Set("uGrass", grass), shadow_sh_->Set("uArea", shown);
   DrawGeometry(*shadow_sh_);
+  }
   DrawKeyShadows();
 
   // 2. scene
-  if (rw != scene_w_ || rh != scene_h_) {
-    scene_w_ = rw, scene_h_ = rh;
+  // The depths of the second target are for the filters, smoke and the mirror. Without them half the memory will do.
+  const bool slim = g_hd2d_lite && !filters_ && !s.warp && !(keys_on_ && haze_ >= 0.02f);
+  g_hd2d_slim = slim;
+  if (rw != scene_w_ || rh != scene_h_ || slim != scene_slim_) {
+    scene_w_ = rw, scene_h_ = rh, scene_slim_ = slim;
     if (!scene_fbo_) {
       glGenFramebuffers(1, &scene_fbo_);
       scene_color_ = MakeTexture(GL_LINEAR), scene_aux_ = MakeTexture(GL_NEAREST), scene_depth_ = MakeTexture(GL_NEAREST);
     }
     glBindTexture(GL_TEXTURE_2D, scene_color_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, rw, rh, 0, GL_RGBA, GL_FLOAT, nullptr);
+    if (slim) glTexImage2D(GL_TEXTURE_2D, 0, GL_R11F_G11F_B10F, rw, rh, 0, GL_RGB, GL_FLOAT, nullptr);
+    else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, rw, rh, 0, GL_RGBA, GL_FLOAT, nullptr);
     glBindTexture(GL_TEXTURE_2D, scene_aux_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, rw, rh, 0, GL_RG, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, slim ? 1 : rw, slim ? 1 : rh, 0, GL_RG, GL_FLOAT, nullptr);
     glBindTexture(GL_TEXTURE_2D, scene_depth_);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, rw, rh, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
     glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene_color_, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, scene_aux_, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, slim ? 0 : scene_aux_, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, scene_depth_, 0);
-    const GLenum bufs[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    const GLenum bufs[2] = { GL_COLOR_ATTACHMENT0, (GLenum)(slim ? GL_NONE : GL_COLOR_ATTACHMENT1) };
     glDrawBuffers(2, bufs);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
       fprintf(stderr, "hd2d: incomplete framebuffer\n");
@@ -2008,7 +2235,7 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   }
   if (s.nowhere) for (int k = 0; k < 3; k++) clear_color[k] = std::pow(s.nowhere_colour[k], 2.2f);
   const float clear_z[4] = { 1500, 0, 0, 0 }, one = 1;
-  glClearBufferfv(GL_COLOR, 0, clear_color), glClearBufferfv(GL_COLOR, 1, clear_z), glClearBufferfv(GL_DEPTH, 0, &one), glClear(GL_STENCIL_BUFFER_BIT);
+  glClearBufferfv(GL_COLOR, 0, clear_color), slim ? (void)0 : glClearBufferfv(GL_COLOR, 1, clear_z), glClearBufferfv(GL_DEPTH, 0, &one), glClear(GL_STENCIL_BUFFER_BIT);
   // Its texels are as large as those of the original on this screen. The sun is seen beside the pyramid, left of the magic meter.
   const float dot = std::max(std::floor(rh / 224.0f + 0.25f), 1.0f), far_sky[4] = { std::floor(459 - 0.13f * rw / dot), 14, dot, s.sky_end > 0 ? s.sky_end : -1e6f };
   if (s.sky_end) {
@@ -2089,7 +2316,7 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
     glBindVertexArray(spr_vao_), glDrawArrays(GL_TRIANGLES, spr_count_ - cloak_count_ - ghosts_, ghosts_ - shades_);
     glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE), glDisable(GL_BLEND), glDepthMask(GL_TRUE);
   }
-  if (Hd2d_Shows(kHd2dFx_Water) && !s.nowhere) DrawMirror(vp, eye, fwd, time, rw, rh);
+  if (Hd2d_Shows(kHd2dFx_Water) && !s.nowhere && !slim) DrawMirror(vp, eye, fwd, time, rw, rh);
   if (s.rain) DrawRain(vp, at, time, rw, rh);
   else if (filters_ && !s.dark && !s.nowhere) DrawMotes(vp, at, time, rh);
   if (s.falls) DrawSpray(s, vp, time, rw, rh);
@@ -2107,6 +2334,12 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
     DrawWarp(s, rw, rh, ring);
   }
 
+#ifdef __EMSCRIPTEN__
+  {  // nobody needs the depth any more: the chip of a phone need not write it out
+    const GLenum done[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
+    glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo_), glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, done);
+  }
+#endif
   // 3. post processing
   glBindVertexArray(empty_vao_);
   const float lightest = std::max(day_.tint[0], std::max(day_.tint[1], day_.tint[2]));
@@ -2215,7 +2448,9 @@ Finish g_finish;
 #endif
 // The original picture carries no cover, for the filters it has to be solid.
 void MakeSolid(GLuint tex) {
+#ifndef __EMSCRIPTEN__  // there it is solid already
   if (g_hd2d_prefs.refine) BindTex(0, tex), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+#endif
 }
 
 }  // namespace

@@ -361,6 +361,17 @@ make zelda3
 
 On Windows, use MSYS2 (UCRT64) with the packages `make`, `mingw-w64-ucrt-x86_64-gcc` and `mingw-w64-ucrt-x86_64-SDL2`.
 
+### In a browser
+
+The game also runs as a page, on computers and phones. You need [Emscripten](https://emscripten.org) (`brew install emscripten`).
+
+```
+make -C web -j8
+python3 -m http.server -b 127.0.0.1 -d web/dist/release 8123
+```
+
+Then open `http://localhost:8123` and choose your game file. It is prepared inside the browser, which fetches [Pyodide](https://pyodide.org) from the internet for this once. The game file, the saved games and the settings stay in that browser, nothing is uploaded, and the page itself contains nothing of the game. It plays with keys, a controller, or buttons on the touch screen, and draws a little less finely when a device is too slow. It needs WebGL 2. Own music, other languages, snapshots and new keys only work in the program. Clearing the data of the browser also deletes the saved games there.
+
 `hd2d/package.sh` makes the package for your system, without any game data. GitHub runs it for all systems on every push.
 
 ## Credits and license

@@ -173,6 +173,11 @@ static void ConfigurePpuSideSpace() {
   PpuSetExtraSideSpace(g_zenv.ppu, extra_left, extra_right, extra_bottom);
 }
 
+#ifdef __EMSCRIPTEN__
+extern int g_hd2d_covers;  // hd2d/renderer.cpp: nobody sees this picture
+#else
+enum { g_hd2d_covers = 0 };
+#endif
 void ZeldaDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
   SimpleHdma hdma_chans[2];
 
@@ -211,7 +216,7 @@ void ZeldaDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
         zelda_snes_dummy_write(NMITIMEN, 0x81);
       }
     }
-    ppu_runLine(g_zenv.ppu, i);
+    if (!g_hd2d_covers) ppu_runLine(g_zenv.ppu, i);
     SimpleHdma_DoLine(&hdma_chans[0]);
     SimpleHdma_DoLine(&hdma_chans[1]);
   }
@@ -881,12 +886,19 @@ void ZeldaReadSram() {
   }
 }
 
+#ifdef __EMSCRIPTEN__
+void WebSaved(void);  // web/engine.c: the page keeps it
+#endif
+
 void ZeldaWriteSram() {
   rename("saves/sram.dat", "saves/sram.bak");
   FILE *f = fopen("saves/sram.dat", "wb");
   if (f) {
     fwrite(g_zenv.sram, 1, 8192, f);
     fclose(f);
+#ifdef __EMSCRIPTEN__
+    WebSaved();
+#endif
   } else {
     fprintf(stderr, "Unable to write saves/sram.dat\n");
   }

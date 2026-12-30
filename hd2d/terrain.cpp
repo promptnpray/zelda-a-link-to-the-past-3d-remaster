@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <map>
 
+extern "C" int g_hd2d_lite;  // renderer.cpp
 namespace hd2d {
 
 namespace {
@@ -3154,8 +3155,9 @@ void Terrain::EmitGrass(int x, int y, int quarter) {
   for (int k = 0; k < kAcross * kDeep; k++) {
     const float px = (k % kAcross + 0.1f + 0.8f * random()) * kCell / kAcross, py = (k / kAcross + 0.1f + 0.8f * random()) * kCell / kDeep;
     const float wx = x0_ + x * kCell + px, wy = y0_ + y * kCell + py, g = GroundAt(wx, wy);
-    const float high = 4.5f + 3.5f * random(), wide = 0.8f + 0.4f * random(), bend = (random() - 0.5f) * 4, turn = (random() - 0.5f) * 0.8f;
+    const float high = 4.5f + 3.5f * random(), wide = (0.8f + 0.4f * random()) * (g_hd2d_lite ? 1.45f : 1), bend = (random() - 0.5f) * 4, turn = (random() - 0.5f) * 0.8f;
     const float tip = random() < 0.45f ? lawn : light, knee = random() < 0.5f ? light : dark;
+    if (g_hd2d_lite && (k % kAcross + k / kAcross) & 1) continue;  // small devices: every second blade, and those a little wider
     auto at = [&](float side, float up, float c) {
       return Vertex{ wx + side * wide + bend * up * up, g + high * up, wy + g + side * turn, c, v + 0.5f, up * up, 1, 0, kMatBlade, 0, u, v, u + 16, v + 16 };
     };
@@ -4602,16 +4604,17 @@ void Terrain::EmitBank(int x, int y, const Vertex *q) {
     Quad(v[0], v[1], v[2], v[3]);
     return;
   }
-  for (int cy = 0; cy < 8; cy++) {
-    for (int cx = 0; cx < 8; cx++) {
-      Vertex p[4] = { at(cx, cy), at(cx, cy + 1), at(cx + 1, cy + 1), at(cx + 1, cy) };
+  const int n = g_hd2d_lite ? 2 : 1;  // small devices: a height for every second pixel, a quarter of the faces. The drawing stays as fine
+  for (int cy = 0; cy < 8; cy += n) {
+    for (int cx = 0; cx < 8; cx += n) {
+      Vertex p[4] = { at(cx, cy), at(cx, cy + n), at(cx + n, cy + n), at(cx + n, cy) };
       // The light comes from a slightly wider surrounding, else single pixels would flicker.
-      const int l = std::max(cx - 1, 0), r = std::min(cx + 2, 8), t = std::max(cy - 1, 0), b = std::min(cy + 2, 8);
-      const float dx = (high(r, cy) + high(r, cy + 1) - high(l, cy) - high(l, cy + 1)) / (2 * (r - l));
-      const float dy = (high(cx, b) + high(cx + 1, b) - high(cx, t) - high(cx + 1, t)) / (2 * (b - t));
+      const int l = std::max(cx - 1, 0), r = std::min(cx + n + 1, 8), t = std::max(cy - 1, 0), b = std::min(cy + n + 1, 8);
+      const float dx = (high(r, cy) + high(r, cy + n) - high(l, cy) - high(l, cy + n)) / (2 * (r - l));
+      const float dy = (high(cx, b) + high(cx + n, b) - high(cx, t) - high(cx + n, t)) / (2 * (b - t));
       const float ny = std::max(1 + dy, 0.1f), len = std::sqrt(dx * dx * ny * ny + ny * ny + dy * dy);
       for (Vertex &v : p) v.nx = -dx * ny / len, v.ny = ny / len, v.nz = -dy / len;
-      if (forest_[I(x, y)] && std::min({ -drop[cy * 9 + cx], -drop[cy * 9 + cx + 1], -drop[cy * 9 + cx + 9], -drop[cy * 9 + cx + 10] }) > 2.5f)  // it is dark below the bushes that stand on it
+      if (forest_[I(x, y)] && std::min({ -drop[cy * 9 + cx], -drop[cy * 9 + cx + n], -drop[(cy + n) * 9 + cx], -drop[(cy + n) * 9 + cx + n] }) > 2.5f)  // it is dark below the bushes that stand on it
         for (Vertex &v : p) v.u = crown_art_.tone[1][0] + 0.5f, v.v = crown_art_.tone[1][1] + 0.5f, v.u0 = v.v0 = 0, v.u1 = (float)(w_ * kCell), v.v1 = (float)(crown_art_.high * kCell);
       Quad(p[0], p[1], p[2], p[3]);
     }
@@ -5310,7 +5313,7 @@ bool Terrain::Clear(const Hd2dScene &s, std::vector<std::pair<int, int>> *change
   for (int c : stones) remove(stone_first_[c], stone_end_[c]), stone_first_[c] = -1;
   for (int i : cut) {
     if (grass_[i]) {
-      remove(blades_[i], std::min(blades_[i] + kBladeVertices, (int)verts_.size()));
+      remove(blades_[i], std::min(blades_[i] + (g_hd2d_lite ? kBladeVertices * 5 / 9 : kBladeVertices), (int)verts_.size()));
     } else if (raised_[i]) {  // now one sees the floor as it is drawn
       const int first = floor_first_[i];
       const float u = i % w_ * kCell, v = i / w_ * kCell;

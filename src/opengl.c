@@ -1,4 +1,8 @@
+#ifdef __EMSCRIPTEN__
+#include "hd2d/web_gl.h"
+#else
 #include "third_party/gl_core/gl_core_3_1.h"
+#endif
 #include <SDL.h>
 #include <stdio.h>
 #include <stdbool.h>
@@ -18,7 +22,13 @@ static unsigned int g_program, g_VAO;
 static GlTextureWithSize g_texture;
 static GlslShader *g_glsl_shader;
 static bool g_opengl_es;
+#ifdef __EMSCRIPTEN__
+enum { kHas3d = 1 };  // WebGL 2 is OpenGL ES 3, and the 3D view knows it, see hd2d/web_gl.h
+#else
+#define kHas3d (!g_opengl_es)
+#endif
 
+#ifndef __EMSCRIPTEN__
 static void GL_APIENTRY MessageCallback(GLenum source,
                 GLenum type,
                 GLuint id,
@@ -35,6 +45,7 @@ static void GL_APIENTRY MessageCallback(GLenum source,
   if (type == GL_DEBUG_TYPE_ERROR)
     Die("OpenGL error!\n");
 }
+#endif
 
 static bool OpenGLRenderer_Init(SDL_Window *window) {
   g_window = window;
@@ -58,11 +69,13 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
 
   }
 
+#ifndef __EMSCRIPTEN__  // a browser reports by itself
   if (kDebugFlag) {
     glEnable(GL_DEBUG_OUTPUT);
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     glDebugMessageCallback(MessageCallback, 0);
   }
+#endif
 
   glGenTextures(1, &g_texture.gl_texture);
 
@@ -211,13 +224,20 @@ static void OpenGLRenderer_EndDraw() {
   }
 
   int viewport_x = (drawable_width - viewport_width) >> 1;
-  int viewport_y = (viewport_height - viewport_height) >> 1;
+  int viewport_y = (drawable_height - viewport_height) >> 1;
 
   Hd2d_CountPicture();
   Hd2d_DrawNotice((unsigned *)g_screen_buffer, g_draw_width, g_draw_height, 16);
   static bool was_3d;  // the 3D view shows the frame rate itself
   if (!was_3d && g_draw_height > 40)
     Hd2d_DrawFps((unsigned *)g_screen_buffer, g_draw_width, 4, g_draw_height - 19, 16);
+#ifdef __EMSCRIPTEN__
+  // A browser only takes red first. The picture carries no cover, for the filters it has to be solid.
+  extern int g_hd2d_covers;
+  if (g_hd2d_covers) goto drawn;
+  for (uint32 *p = (uint32 *)g_screen_buffer, *end = p + g_draw_width * g_draw_height; p != end; p++)
+    *p = 0xff000000 | (*p & 0xff00) | (*p >> 16 & 0xff) | (*p & 0xff) << 16;
+#endif
   glBindTexture(GL_TEXTURE_2D, g_texture.gl_texture);
   if (g_draw_width == g_texture.width && g_draw_height == g_texture.height) {
     if (!g_opengl_es)
@@ -233,17 +253,22 @@ static void OpenGLRenderer_EndDraw() {
       glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_draw_width, g_draw_height, 0, GL_BGRA, GL_UNSIGNED_BYTE, g_screen_buffer);
   }
 
+#ifdef __EMSCRIPTEN__
+drawn:
+  glBindTexture(GL_TEXTURE_2D, g_texture.gl_texture);
+#endif
+  ;
   int filter = g_config.linear_filtering ? GL_LINEAR : GL_NEAREST;
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 
-  was_3d = !g_opengl_es && Hd2d_Draw(g_texture.gl_texture, g_draw_width, g_draw_height, 0, drawable_width, drawable_height);
+  was_3d = kHas3d && Hd2d_Draw(g_texture.gl_texture, g_draw_width, g_draw_height, 0, drawable_width, drawable_height);
   if (was_3d) {
     SDL_GL_SwapWindow(g_window);
     return;
   }
 
-  if (!g_opengl_es && g_glsl_shader == NULL && Hd2d_DrawFlat(g_texture.gl_texture, g_draw_height, 0, drawable_width, drawable_height, viewport_x, viewport_y, viewport_width, viewport_height)) {
+  if (kHas3d && g_glsl_shader == NULL && Hd2d_DrawFlat(g_texture.gl_texture, g_draw_height, 0, drawable_width, drawable_height, viewport_x, viewport_y, viewport_width, viewport_height)) {
     SDL_GL_SwapWindow(g_window);
     return;
   }

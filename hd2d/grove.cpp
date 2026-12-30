@@ -6,6 +6,8 @@
 
 #include "hd2d/terrain.h"
 
+static inline float Hypot(float x, float y) { return std::sqrt(x * x + y * y); }  // the library's own is ten times slower in a browser
+
 namespace hd2d {
 namespace {
 
@@ -198,7 +200,7 @@ void Terrain::BuildGrove(const Hd2dScene &s) {
     if (p.d < 7) continue;
     const float size = 25 + 7 * random(p.x, p.y);
     bool fits = true;
-    for (const Tree &o : trees) fits &= std::hypot(o.x - p.x, (o.z - p.y) * 1.25f) > 0.72f * (o.size + size);
+    for (const Tree &o : trees) fits &= Hypot(o.x - p.x, (o.z - p.y) * 1.25f) > 0.72f * (o.size + size);
     const float over = p.y - kMiddle * 1.07f;  // the ground it is seen in front of
     for (int k = 0; k < 24 && fits; k++) {
       const float turn = k * 0.2618f;
@@ -239,9 +241,9 @@ void Terrain::BuildGrove(const Hd2dScene &s) {
     if (p.d < 4 || in_log(p.x, p.y) || (p.y > oy + 450 && std::fabs(p.x - (ox + 136.0f)) < 34)) continue;
     const float size = 11 + 3.9f * random(p.x + 3, p.y);
     bool fits = true;
-    for (const Tree &o : bushes) fits &= std::hypot(o.x - p.x, (o.z - p.y) * 1.6f) > 0.52f * (o.size + size);
+    for (const Tree &o : bushes) fits &= Hypot(o.x - p.x, (o.z - p.y) * 1.6f) > 0.52f * (o.size + size);
     // Not those that a crown in front of them hides completely.
-    for (const Tree &o : trees) fits &= o.z < p.y || std::hypot(o.x - p.x, o.z - kMiddle * 1.07f - (p.y - 6)) > 0.95f * o.size - size;
+    for (const Tree &o : trees) fits &= o.z < p.y || Hypot(o.x - p.x, o.z - kMiddle * 1.07f - (p.y - 6)) > 0.95f * o.size - size;
     if (fits) bushes.push_back({ (float)p.x, (float)p.y, size });
   }
   trees.insert(trees.end(), bushes.begin(), bushes.end());
@@ -529,7 +531,7 @@ void Terrain::FindForest(const Hd2dScene &s) {
   for (const Place &p : places) {
     const float size = 25 + 7 * random(p.x, p.y), over = p.y - kMiddle * 1.07f;
     bool fits = p.d >= 7;
-    for (const Crown &o : crowns_) fits &= std::hypot(o.x - p.x, (o.z - p.y) * 1.25f) > 0.72f * (o.size + size);
+    for (const Crown &o : crowns_) fits &= Hypot(o.x - p.x, (o.z - p.y) * 1.25f) > 0.72f * (o.size + size);
     for (int k = 0; k < 24 && fits; k++)
       for (float far : { 0.45f, 0.8f }) {
         const int gx = (int)(p.x + far * size * std::cos(k * 0.2618f)), gy = (int)(over + far * size * 1.3f * std::sin(k * 0.2618f));
@@ -542,7 +544,7 @@ void Terrain::FindForest(const Hd2dScene &s) {
     if (p.d > 36 || p.y >= edge) continue;
     const float size = 11 + 3.9f * random(p.x + 3, p.y);
     bool fits = true;
-    for (const Crown &o : bushes) fits &= std::hypot(o.x - p.x, (o.z - p.y) * 1.6f) > 0.52f * (o.size + size);
+    for (const Crown &o : bushes) fits &= Hypot(o.x - p.x, (o.z - p.y) * 1.6f) > 0.52f * (o.size + size);
     if (fits) bushes.push_back({ (float)p.x, (float)p.y, size, ground_[V(p.x / kCell, std::min(p.y, edge - 1) / kCell)] });
   }
   crowns_.insert(crowns_.end(), bushes.begin(), bushes.end());

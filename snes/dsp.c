@@ -126,7 +126,7 @@ void dsp_reset(Dsp* dsp) {
 }
 
 void dsp_saveload(Dsp *dsp, SaveLoadFunc *func, void *ctx) {
-  func(ctx, &dsp->ram, sizeof(Dsp) - offsetof(Dsp, ram));
+  SAVELOAD_AFTER_POINTER(func, ctx, Dsp, dsp, ram, sampleOffset);
 }
 
 int16_t g_dsp_effects[534 * 2];  // the effects alone, without the music

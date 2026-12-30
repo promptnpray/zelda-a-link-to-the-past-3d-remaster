@@ -43,6 +43,7 @@ static void LoadLinkGraphics();
 static void RenderNumber(uint8 *dst, size_t pitch, int n, bool big);
 static void HandleInput(int keyCode, int modCode, bool pressed);
 static void HandleCommand(uint32 j, bool pressed);
+static void SettingsKey(int key, int cmd);
 static int RemapSdlButton(int button);
 static void HandleGamepadInput(int button, bool pressed);
 static void HandleGamepadAxisInput(int gamepad_id, int axis, int value);
@@ -323,6 +324,10 @@ static const struct RendererFuncs kSdlRendererFuncs  = {
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
 
+#ifdef __EMSCRIPTEN__
+#include "web/engine.c"
+#endif
+
 #undef main
 int main(int argc, char** argv) {
   argc--, argv++;
@@ -336,8 +341,10 @@ int main(int argc, char** argv) {
   ParseConfigFile(config_file);
   if (argc >= 1 && strcmp(argv[0], "--hd2d-dev") == 0) SDL_setenv("HD2D_DEV", "1", 1);
   Hd2dSettings_Load();
+#ifndef __EMSCRIPTEN__  // there the page has made the data
   if (argc >= 1 && strcmp(argv[0], "--prepare") == 0) return Hd2dFirstStart_Silent(argc - 1, argv + 1, AssetsFit());
   if (Hd2dFirstStart_Needed() && !Hd2dFirstStart()) return 1;
+#endif
   LoadAssets();
   LoadLinkGraphics();
 
@@ -400,6 +407,9 @@ int main(int argc, char** argv) {
     g_config.audio_samples = kDefaultSamples;
 
   // set up SDL
+#ifdef __EMSCRIPTEN__
+  SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");  // or it swallows the keys of the whole page
+#endif
   if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
     printf("Failed to init SDL: %s\n", SDL_GetError());
     return 1;
@@ -411,7 +421,11 @@ int main(int argc, char** argv) {
 
   if (g_config.output_method == kOutputMethod_OpenGL ||
       g_config.output_method == kOutputMethod_OpenGL_ES) {
+#ifdef __EMSCRIPTEN__
+    g_win_flags |= SDL_WINDOW_OPENGL;  // the page counts in real points already
+#else
     g_win_flags |= SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
     OpenGLRenderer_Create(&g_renderer_funcs, (g_config.output_method == kOutputMethod_OpenGL_ES));
   } else {
     g_renderer_funcs = kSdlRendererFuncs;
@@ -464,6 +478,12 @@ int main(int argc, char** argv) {
 
   for (int i = 0; i < SDL_NumJoysticks(); i++)
     OpenOneGamepad(i);
+
+#ifdef __EMSCRIPTEN__
+  g_web_audio = device;
+  WebRun();
+  return 0;
+#endif
 
   bool running = true;
   SDL_Event event;
