@@ -8,9 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#undef HIBYTE  // types.h has its own
-#include "types.h"
-#include "variables.h"
 #if __has_include("version.h")  // written by hd2d/package.sh
 #include "version.h"
 #endif
@@ -36,8 +33,9 @@ static void Report(FILE *f, const EXCEPTION_POINTERS *e) {
   if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
     fprintf(f, "%s memory at 0x%llx\n", r->ExceptionInformation[0] == 1 ? "writing" : r->ExceptionInformation[0] == 8 ? "running" : "reading",
             (unsigned long long)r->ExceptionInformation[1]);
-  fprintf(f, "game: module %d.%d, %s, area 0x%x, room 0x%x, Link at %d,%d\nwhere:\n", main_module_index, submodule_index,
-          player_is_indoors ? "indoors" : "outdoors", overworld_area_index, dungeon_room_index, link_x_coord, link_y_coord);
+  char state[128];
+  CrashReport_State(state, sizeof(state));
+  fprintf(f, "game: %s\nwhere:\n", state);
 #ifdef _M_X64
 #define CRASH_X64
 #elif defined(__x86_64__)
