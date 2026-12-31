@@ -1,6 +1,6 @@
 // Windows: when the game crashes, saves/crash.txt says where. Players attach it to their report.
 // The places are written as program + offset, the names are in the symbols of the released zelda3.exe
-// (nm -n zelda3.exe, the offsets count from the address of __ImageBase).
+// (nm -n zelda3.exe; the offsets count from the ImageBase that objdump -p shows).
 #include "crash.h"
 
 #ifdef _WIN32
