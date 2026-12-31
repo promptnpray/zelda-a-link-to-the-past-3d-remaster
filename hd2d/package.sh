@@ -38,6 +38,7 @@ export PATH="$work/sdl/bin:$PATH"
 rm -rf "$work/src"
 mkdir -p "$work/src"
 git ls-files Makefile src snes hd2d third_party | tar cf - -T - | tar xf - -C "$work/src"
+echo "#define ZELDA3_VERSION \"${VERSION:-0}\"" >"$work/src/src/version.h"  # for the crash report
 case $system in
   macOS) libs="$(sdl2-config --static-libs)";;
   Linux) libs="-static-libstdc++ -static-libgcc $(sdl2-config --static-libs)";;
@@ -89,7 +90,7 @@ else
   files=$out
   mkdir -p "$out/saves" "$out/msu"
   cp "$work/src/zelda3$exe" "$out/"
-  strip "$out/zelda3$exe"
+  [ $system = Windows ] || strip "$out/zelda3"  # on Windows the names stay, to read crash reports
 fi
 cp -R "$work/dist/prepare" "$files/prepare"
 cp zelda3.ini "$files/"

@@ -35,6 +35,7 @@
 #include "hd2d/hd2d.h"
 #include "hd2d/drama.h"
 #include "hd2d/figures.h"
+#include "crash.h"
 #include "hd2d/teleport.h"
 static SDL_GameController *g_gamepad;  // the last one that was plugged in
 
@@ -378,6 +379,7 @@ int main(int argc, char** argv) {
   } else {
     SwitchDirectory();
   }
+  CrashReport_Init();
   ParseConfigFile(config_file);
   if (argc >= 1 && strcmp(argv[0], "--hd2d-dev") == 0) SDL_setenv("HD2D_DEV", "1", 1);
   Hd2dSettings_Load();

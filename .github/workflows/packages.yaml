@@ -57,6 +57,19 @@ jobs:
         "$prepare" ../zero.sfc >../prepare.log 2>&1 || true
         tail -3 ../prepare.log
         ! grep -E "ModuleNotFound|ImportError" ../prepare.log
+    - name: Does a crash leave a report?
+      if: ${{ matrix.name == 'Windows' }}
+      run: |
+        cd release/Zelda3-HD2D-*/
+        mkdir -p ../crash
+        HD2D_CRASH_TEST=1 RECOMPLAUNCHER_DATA="$(cygpath -m "$PWD/../crash")" ./zelda3 && exit 1
+        cat ../crash/saves/crash.txt
+        grep "code 0xc0000005" ../crash/saves/crash.txt
+        # the first place must be in the code of the report itself
+        base=0x$(nm zelda3.exe | awk '$3=="__ImageBase"{print $1}')
+        at=$(sed -n '/^where:/{n;s/.*+//p}' ../crash/saves/crash.txt | tr -d '\r')
+        nm -n zelda3.exe | awk '$2 ~ /^[tT]$/' | while read a t name; do [ $((0x$a)) -le $((base + at)) ] && echo $name; done | tail -1 | tee ../crash/name
+        grep CrashReport_Init ../crash/name
     - name: Can a launcher set it up?
       run: |
         cd release/Zelda3-HD2D-*/

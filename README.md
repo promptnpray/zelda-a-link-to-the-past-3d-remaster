@@ -396,6 +396,8 @@ Put MSU-1 tracks into the `msu` folder (see [where your files are](#where-your-f
 
 Saved games are in `saves`, your own music goes into `msu`, and `zelda3.ini` has more options. On Windows and Linux they are next to the game. On a Mac they are in `~/Library/Application Support/Zelda 3 HD-2D`: in the Finder choose **Go → Go to Folder** and paste that.
 
+If the game crashes on Windows, it leaves `saves/crash.txt`. Attach that file to your bug report: it says where the game crashed.
+
 To update, unpack the new package and copy `saves`, `msu`, `zelda3_assets.dat` and any `zelda3_language_….dat` over from the old folder. On a Mac just replace the app.
 
 ### With RecompLauncher
