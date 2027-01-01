@@ -74,20 +74,35 @@ static void TakeFront(const Ppu *p, const uint32_t *px, uint32_t *front) {
     }
 }
 
-static struct { uint8_t on, big, flags, ch; uint16_t x, y; } g_markers[17];  // 16: Link in the map of the flute
+static struct { uint8_t on, at, big, flags, ch; uint16_t x, y; } g_markers[17];  // 16: Link in the map of the flute
 
 void Hd2dStage_Marker(int slot, uint8_t big, uint8_t flags, uint8_t ch) {
   const int k = slot == 16 ? 16 : slot & 15;
-  g_markers[k].on = 1, g_markers[k].big = big & 2, g_markers[k].flags = flags, g_markers[k].ch = ch;
+  g_markers[k].on = 1, g_markers[k].at = frame_counter, g_markers[k].big = big & 2, g_markers[k].flags = flags, g_markers[k].ch = ch;
   g_markers[k].x = link_x_coord_spexit, g_markers[k].y = link_y_coord_spexit;
 }
 
+// Link and the goals take turns in the original, 16 frames each: seen from further away they are easily missed.
+// Here each of them stays until its next turn. Only a goal Link stands at still takes turns with him.
+enum { kTurn = 16 };
+static bool LinkIsAt(int k, int reach) {
+  const int link = g_markers[16].on ? 16 : 0;
+  return g_markers[link].on && abs(g_markers[k].x - g_markers[link].x) < reach * 16 && abs(g_markers[k].y - g_markers[link].y) < reach * 16;
+}
+
 static void TakeMarkers(const Ppu *p, Hd2dStage *s) {
+  const bool world = main_module_index == 14 && submodule_index == 7;  // not that of the flute, where the numbers are chosen
+  const int reach = s->map_near > 0 ? 14 : 24;
+  bool turns[17] = { 0 };
   s->num_markers = 0;
+  for (int k = 0; k < 17; k++)
+    if (g_markers[k].on && (uint8_t)(frame_counter - g_markers[k].at) > kTurn) g_markers[k].on = 0;
+  for (int k = 0; k < 15; k++)  // 15 is the way back from the dark world: it is never gone
+    if (g_markers[k].on && (k || g_markers[16].on) && LinkIsAt(k, reach)) turns[k] = turns[g_markers[16].on ? 16 : 0] = true;
   for (int k = 0; k < 17; k++) {
-    if (!g_markers[k].on) continue;
-    g_markers[k].on = 0;  // the game names them again in every frame
+    if (!g_markers[k].on || (turns[k] && g_markers[k].at != frame_counter)) continue;
     Hd2dMarker *m = &s->markers[s->num_markers++];
+    m->large = world || k == 16, m->keep = world;
     m->x = 128 + g_markers[k].x / 16.0f, m->y = 128 + g_markers[k].y / 16.0f, m->size = g_markers[k].big ? 16 : 8;
     for (int y = 0; y < 16; y++)
       for (int x = 0; x < 16; x++) {

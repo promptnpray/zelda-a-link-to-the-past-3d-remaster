@@ -512,12 +512,38 @@ class StageView {
       const Hd2dMarker &m = s.markers[i];
       const int cx = std::min(std::max((int)m.x, 0), 511), cy = std::min(std::max((int)m.y, 0), 511);
       const float px = m.x + 0.5f, py = (float)std::max((int)height_[cy * 512 + cx], 0), pz = m.y + 0.5f;
-      const float cw = vp.m[3] * px + vp.m[7] * py + vp.m[11] * pz + vp.m[15];
-      if (cw < 1) continue;
+      float cw = vp.m[3] * px + vp.m[7] * py + vp.m[11] * pz + vp.m[15];
+      if (cw < 1 && !m.keep) continue;
+      cw = std::max(cw, 1.0f);
       const float sx = ((vp.m[0] * px + vp.m[4] * py + vp.m[8] * pz + vp.m[12]) / cw * 0.5f + 0.5f) * w, sy = (0.5f - (vp.m[1] * px + vp.m[5] * py + vp.m[9] * pz + vp.m[13]) / cw * 0.5f) * h;
-      const float fx = std::floor(sx), fy = std::floor(sy), pin = 6 * dot, x0 = std::floor(fx - m.size * dot / 2), y0 = fy - pin - m.size * dot;
-      box(fx - dot, fy - pin, fx + dot, fy, 0xff202020), box(fx, fy - pin, fx + dot, fy, 0xffe8e8f0);
-      for (int k = 0; k < 256; k++) if (m.px[k] >> 24) box(x0 + (k & 15) * dot, y0 + (k >> 4) * dot, x0 + ((k & 15) + 1) * dot, y0 + ((k >> 4) + 1) * dot, m.px[k]);
+      const float d = m.large ? std::floor(dot * 1.5f + 0.5f) : dot, size = m.size * d, pin = 6 * d, edge = 3 * dot;
+      const float fx = std::floor(sx), fy = std::floor(sy);
+      float x0 = std::floor(fx - size / 2), y0 = fy - pin - size;
+      if (m.keep && (fx < edge || fx > w - edge || fy < edge || fy > h - edge)) {
+        // Its place is beyond the picture: it stays at the edge, and an arrow shows where it lies
+        const float room = size / 2 + 5 * d + edge, ax = sx - w * 0.5f, ay = sy - h * 0.5f;
+        const float t = std::min((w * 0.5f - room) / std::max(std::fabs(ax), 1.0f), (h * 0.5f - room) / std::max(std::fabs(ay), 1.0f));
+        const float mx = std::floor(w * 0.5f + ax * t), my = std::floor(h * 0.5f + ay * t);
+        x0 = std::floor(mx - size / 2), y0 = std::floor(my - size / 2);
+        const bool side = (w * 0.5f - room) * std::fabs(ay) < (h * 0.5f - room) * std::fabs(ax);
+        const float way = (side ? ax : ay) < 0 ? -1.0f : 1.0f;
+        for (int layer = 0; layer < 2; layer++)
+          for (int k = layer; k < 4; k++) {  // rows that get shorter outwards, light with a dark edge
+            const float far = size / 2 + (k + 1) * d, a = way > 0 ? far : -far - d, r = (layer ? 3.5f - k : 4.5f - k) * d;
+            const float u = (side ? mx : my) + a, c = side ? my : mx;
+            if (r <= 0) continue;
+            side ? box(u, c - r, u + d, c + r, layer ? 0xffe8e8f0 : 0xff202020) : box(c - r, u, c + r, u + d, layer ? 0xffe8e8f0 : 0xff202020);
+          }
+      } else {
+        box(fx - d, fy - pin, fx + d, fy, 0xff202020), box(fx, fy - pin, fx + d, fy, 0xffe8e8f0);
+        if (m.keep) x0 = std::min(std::max(x0, edge), w - edge - size), y0 = std::max(y0, edge);
+      }
+      auto dots = [&](float more, bool plain) {
+        for (int k = 0; k < 256; k++)
+          if (m.px[k] >> 24) box(x0 + (k & 15) * d - more, y0 + (k >> 4) * d - more, x0 + ((k & 15) + 1) * d + more, y0 + ((k >> 4) + 1) * d + more, plain ? 0xfff0f0f8 : m.px[k]);
+      };
+      if (m.large) dots(std::max(std::floor(d * 0.5f), 1.0f), true);
+      dots(0, false);
     }
     Loose(v, *gold_sh_);
     Notice(w, h, dot);

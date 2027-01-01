@@ -19,7 +19,13 @@ typedef struct Hd2dGold {     // a piece of the Triforce, a solid body
   bool mirrored;
 } Hd2dGold;
 
-typedef struct Hd2dMarker { float x, y; int size; uint32_t px[256]; } Hd2dMarker;
+typedef struct Hd2dMarker {
+  float x, y;
+  int size;
+  bool large;  // half as large again, with a light edge
+  bool keep;   // where its place is beyond the picture, it stays at the edge, with an arrow
+  uint32_t px[256];
+} Hd2dMarker;
 
 typedef struct Hd2dStage {
   int kind;
