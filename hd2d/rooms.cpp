@@ -3269,39 +3269,59 @@ void Terrain::BuildOneRoom(const Hd2dScene &all, const Hd2dRoom &room) {
       }
       return false;
     };
-    std::vector<std::pair<float, int>> heap;
-    auto push = [&](int i) { heap.push_back({ -high[i], i }), std::push_heap(heap.begin(), heap.end()); };
-    for (int j = 0; j < G; j++)
-      for (int i = 0; i < G; i++) {
-        const int at = j * G + i, px = i * kStep, py = j * kStep;
-        for (int k = 0; k < 4; k++) {  // the cells around this point
-          const int cx = (px - (k & 1)) >> 3, cy = (py - (k >> 1)) >> 3;
-          solid[at] |= !outside(cx, cy);
-          if (!is_floor(cx, cy)) continue;
-          const int c = cy * N + cx;
-          const float h = north[c] + (south[c] - north[c]) * std::min(std::max((py - cy * 8) / 8.0f, 0.0f), 1.0f);
-          if (h < high[at]) high[at] = h, from[at] = h, most[at] = std::max(h, 0.0f) + lid_h_, source[at] = 1;
+    // Seed every point of each cell, including its four edges. Visiting
+    // cells backwards preserves the old order at a shared corner (SE, SW,
+    // NE, NW). Every ordinary floor still precedes every half-floor there.
+    auto seed = [&](int at, float h) {
+      high[at] = from[at] = h;
+      most[at] = std::max(h, 0.0f) + lid_h_;
+      source[at] = 1;
+    };
+    for (int y = N - 1; y >= 0; --y)
+      for (int x = N - 1; x >= 0; --x) {
+        const int c = y * N + x;
+        const bool floor = is_floor(x, y);
+        for (int dy = 0; dy <= per; ++dy) {
+          const int row = (y * per + dy) * G + x * per;
+          if (!outside(x, y)) std::fill_n(solid.begin() + row, per + 1, 1);
+          if (!floor) continue;
+          const float h = north[c] + (south[c] - north[c]) * (dy * kStep / 8.0f);
+          for (int i = row; i <= row + per; ++i)
+            if (h < high[i]) seed(i, h);
         }
-        for (int k = 0; k < 4; k++) {
-          const int cx = (px - (k & 1)) >> 3, cy = (py - (k >> 1)) >> 3;
-          int sx, sy;
-          if (!half(cx, cy, &sx, &sy) || sx * (px - cx * 8 - 4) + sy * (py - cy * 8 - 4) < 0) continue;
-          const float h = north[cy * N + cx + sx];
-          if (h < high[at] || (h == high[at] && !source[at])) high[at] = h, from[at] = h, most[at] = std::max(h, 0.0f) + lid_h_, source[at] = 1;
-        }
-        if (source[at]) push(at);
       }
     // Near a diagonal wall the drawn height counts straight up and across, not the nearest way, or it would be half.
     // Only for the floor the wall stands on: a straight corner of another floor close by keeps its own shape.
     auto level = [&](float h) { return 1u << (((int)std::floor(h / 8 + 0.5f) + 16) & 31); };
-    for (int y = 0; y < N; y++)
-      for (int x = 0; x < N; x++) {
+    for (int y = N - 1; y >= 0; --y)
+      for (int x = N - 1; x >= 0; --x) {
         int sx, sy;
         if (!half(x, y, &sx, &sy)) continue;
-        const uint32_t bit = level(north[y * N + x + sx]);
+        const float h = north[y * N + x + sx];
+        for (int dy = 0; dy <= per; ++dy)
+          for (int dx = 0; dx <= per; ++dx) {
+            if (sx * (dx * kStep - 4) + sy * (dy * kStep - 4) < 0) continue;
+            const int at = (y * per + dy) * G + x * per + dx;
+            if (h < high[at] || (h == high[at] && !source[at])) seed(at, h);
+          }
+        const uint32_t bit = level(h);
         for (int j = std::max((y - 6) * per, 0); j <= std::min((y + 7) * per, G - 1); j++)
           for (int i = std::max((x - 6) * per, 0); i <= std::min((x + 7) * per, G - 1); i++) slant[j * G + i] |= bit;  // to the outer edge of its ends
       }
+    // A source can relax only a solid non-source neighbor. Seed the heap
+    // from this frontier once (2 = queued source). The same (height, index)
+    // ordering still decides which source wins ties at a wall.
+    std::vector<std::pair<float, int>> heap;
+    auto push = [&](int i) { heap.push_back({ -high[i], i }), std::push_heap(heap.begin(), heap.end()); };
+    for (int at = 0; at < G * G; ++at) {
+      if (!solid[at] || source[at]) continue;
+      for (int k = 0; k < 9; ++k) {
+        const int i = at % G + k % 3 - 1, j = at / G + k / 3 - 1, to = j * G + i;
+        if (i < 0 || j < 0 || i >= G || j >= G || source[to] != 1) continue;
+        source[to] = 2;
+        push(to);
+      }
+    }
     while (!heap.empty()) {
       std::pop_heap(heap.begin(), heap.end());
       const float h = -heap.back().first;
