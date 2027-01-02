@@ -1088,7 +1088,11 @@ void Terrain::PressTubs(std::vector<Vertex> *out, const Vertex *begin, const Ver
   constexpr float kStretch = 1.22f;  // as the renderer raises all heights
   if (tubs_.empty()) return void(out->insert(out->end(), begin, end));
   auto wall = [](float m) { return m == kMatGround || m == kMatSouth; };
-  std::vector<Vertex> todo(begin, end), done;
+  if (begin == end) return;
+  // Read from the original row until a doorway actually cuts it. A later
+  // doorway must see the exact triangle stream produced by every earlier one.
+  std::vector<Vertex> todo, done;
+  std::vector<std::vector<Vertex>> parts(1), next;
   for (const Tub &t : tubs_) {
     auto inside = [&](const Vertex *v) {
       const float u0 = std::min({ v[0].u, v[1].u, v[2].u }), u1 = std::max({ v[0].u, v[1].u, v[2].u }), w0 = std::min({ v[0].v, v[1].v, v[2].v }), w1 = std::max({ v[0].v, v[1].v, v[2].v });
@@ -1119,13 +1123,25 @@ void Terrain::PressTubs(std::vector<Vertex> *out, const Vertex *begin, const Ver
     auto least = [&](const float (&edge)[4][3], float u, float v) { return std::min({ from(edge, u, v, 0), from(edge, u, v, 1), from(edge, u, v, 2), from(edge, u, v, 3) }); };
     auto unit = [](float f) { return std::min(std::max(f, 0.0f), 1.0f); };
     done.clear();
-    for (size_t i = 0; i + 2 < todo.size(); i += 3) {
-      if (!inside(&todo[i])) { done.insert(done.end(), todo.begin() + i, todo.begin() + i + 3); continue; }
-      std::vector<std::vector<Vertex>> parts(1, std::vector<Vertex>(todo.begin() + i, todo.begin() + i + 3)), next;
+    const Vertex *unchanged = begin;
+    for (const Vertex *triangle = begin; end - triangle >= 3; triangle += 3) {
+      if (!inside(triangle)) continue;
+      if (unchanged == begin) done.reserve(end - begin);
+      done.insert(done.end(), unchanged, triangle);
+      unchanged = triangle + 3;
+
+      // Keep polygon storage across clipping planes and triangles. The active
+      // prefix alone is live. Points on a plane still belong to both sides.
+      parts[0].assign(triangle, triangle + 3);
+      size_t count = 1;
       for (const auto &l : lines) {
-        next.clear();
-        for (const auto &p : parts) {
-          std::vector<Vertex> half[2];
+        size_t used = 0;
+        for (size_t j = 0; j < count; j++) {
+          const auto &p = parts[j];
+          if (next.size() < used + 2) next.resize(used + 2);
+          auto *half = next.data() + used;
+          half[0].clear();
+          half[1].clear();
           for (size_t k = 0; k < p.size(); k++) {
             const Vertex &a = p[k], &b = p[(k + 1) % p.size()];
             const float da = l[0] * a.u + l[1] * a.v - l[2], db = l[0] * b.u + l[1] * b.v - l[2];
@@ -1138,12 +1154,20 @@ void Terrain::PressTubs(std::vector<Vertex> *out, const Vertex *begin, const Ver
               half[0].push_back(c), half[1].push_back(c);
             }
           }
-          for (const auto &h : half)
-            if (h.size() > 2) next.push_back(h);
+          if (half[0].size() > 2) {
+            ++used;
+            if (half[1].size() > 2) ++used;
+          } else if (half[1].size() > 2) {
+            half[0].swap(half[1]);
+            ++used;
+          }
         }
+        count = used;
+        if (!count) break;
         parts.swap(next);
       }
-      for (auto &p : parts) {
+      for (size_t j = 0; j < count; j++) {
+        auto &p = parts[j];
         for (Vertex &q : p) {
           // The frame stands out of the wall; from the wall's own face inside of it the four sides run straight back.
           const float in = least(t.rim, q.u, q.v), raise = t.cave ? 0 : kRaise * unit(from(t.rim, q.u, q.v, kSill) / 2);
@@ -1181,9 +1205,15 @@ void Terrain::PressTubs(std::vector<Vertex> *out, const Vertex *begin, const Ver
         for (size_t k = 2; k < p.size(); k++) done.insert(done.end(), { p[0], p[k - 1], p[k] });
       }
     }
+    if (unchanged == begin) continue;
+    done.insert(done.end(), unchanged, end);
+    if (done.empty()) return;
     todo.swap(done);
+    begin = todo.data();
+    end = begin + todo.size();
   }
-  out->insert(out->end(), todo.begin(), todo.end());
+  if (out->empty() && !todo.empty()) out->swap(todo);
+  else out->insert(out->end(), begin, end);
 }
 
 extern "C" const uint16_t *Dungeon_ObjectTiles(int idx);
