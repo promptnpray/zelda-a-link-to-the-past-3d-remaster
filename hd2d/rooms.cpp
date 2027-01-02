@@ -945,7 +945,9 @@ bool Terrain::ClearRoom(const Hd2dScene &s, std::vector<std::pair<int, int>> *ch
       Vertex &p = verts_[k];
       p.u = p.x - x0_, p.v = p.z - p.y - y0_, p.u0 = u, p.v0 = v, p.u1 = u + kCell, p.v1 = v + kCell;
     }
-    changed->push_back({ t.first, t.first + 3 });
+    // Adjacent floor triangles use contiguous bytes in the same VBO.
+    if (!changed->empty() && changed->back().second == t.first) changed->back().second += 3;
+    else changed->push_back({ t.first, t.first + 3 });
   }
   for (int i : cut) attr_[i] = s.attr[i], seen_words_[i] = s.words[i], seen_attr_[i] = s.attr[i];
   return true;

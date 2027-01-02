@@ -189,6 +189,8 @@ void TestSkullRemoval() {
     }
     changed.clear();
     Check(terrain.Clear(scene, &changed) && !changed.empty(), "expected a local pot removal");
+    for (size_t i = 1; i < changed.size(); i++)
+      Check(changed[i - 1].second != changed[i].first, "adjacent vertex patches should share one upload");
     hd2d::Terrain fresh;
     fresh.Build(scene);
     const auto &expected = fresh.skull_pots();
