@@ -750,7 +750,11 @@ private:
         for (int px = 0; px < c.w; px++) {
           float *d = &atlas_[((size_t)(c.y + py) * kWide + c.x + px) * 4];
           if (d[3] <= 0) continue;
-          for (int k = 0; k < 3; k++) d[k] = std::pow(std::max(shines ? d[k] : d[k] / d[3], 0.0f), 1 / 2.2f);
+          for (int k = 0; k < 3; k++) {  // pixels side by side often have one colour, its root is worked out once
+            const float in = std::max(shines ? d[k] : d[k] / d[3], 0.0f);
+            if (in != root_of_[k]) root_of_[k] = in, root_[k] = std::pow(in, 1 / 2.2f);
+            d[k] = root_[k];
+          }
           d[3] /= most;
         }
       const float to[4] = { (float)(c.x - c.x0), (float)(c.y - c.y0), 0, most };
@@ -2205,6 +2209,7 @@ if (Edge(px, py) < 10 || terrain_->TopAt(px, py, &top) || terrain_->TopAt(px, py
 
   Shader *dots_ = nullptr, *sheet_ = nullptr, *fine_ = nullptr;
   GLuint fine_tex_ = 0;
+  float root_of_[3] = { 0, 0, 0 }, root_[3] = { 0, 0, 0 };
   Floats atlas_, fine_v_;
   GLuint vao_ = 0, vbo_ = 0;
   const Terrain *terrain_ = nullptr;

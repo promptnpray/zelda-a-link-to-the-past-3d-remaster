@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <map>
 #include <string>
 #include <thread>
 #include <utility>
@@ -105,35 +106,145 @@ const Vec3 kSunDir = Normalize({ -0.62f, 1.0f, 0.38f });
 const int kShadowSize = 2048;
 
 // ---------------------------------------------------------------- GL helpers --
+// Parts of the world's program that mostly have nothing to do. A program without those of them that are switched off
+// right now runs about a quarter faster on the graphics chip and paints the same picture.
+const int kParts = 4;
+const char *const kPartSwitches[kParts] = {  // uniforms that are all zero while their part is not needed
+  "uSeason uIce uThaws uShort uSandy uTracks uMeadow uAir",                      // what lies on the ground
+  "uRain uWet uDrops uRipples uWind uCoverMix uCoverShare uFloorMoves",          // weather and things that move over it
+  "uLamps uKeys uPanes uScorches uWaves uEvening uGloom",                        // lights and moods
+  "uDark uCoverBehind",                                                    // odds and ends
+};
+
+// The source with these uniforms turned into constants of zero, so that the compiler can drop what hangs on them.
+std::string Without(std::string src, const std::string &gone) {
+  for (size_t at = src.find("uniform "); at != std::string::npos; at = src.find("uniform ", at)) {
+    const size_t line = src.rfind('\n', at) + 1, end = src.find(';', at);
+    if (src.find("//", line) < at) { at = end; continue; }  // only said in a comment
+    const size_t type_at = at + 8, names_at = src.find(' ', type_at) + 1;
+    const std::string type = src.substr(type_at, names_at - 1 - type_at);
+    std::string kept, fixed;
+    for (size_t from = names_at; from < end; ) {
+      const size_t to = std::min(src.find(',', from), end);
+      std::string name = src.substr(from, to - from);
+      name.erase(0, name.find_first_not_of(' ')), name.erase(name.find_last_not_of(' ') + 1);
+      const bool off = name.find('[') == std::string::npos && (" " + gone + " ").find(" " + name + " ") != std::string::npos;
+      std::string &into = off ? fixed : kept;
+      into += (into.empty() ? "" : ", ") + name + (off ? " = " + type + "(0)" : "");
+      from = to + 1;
+    }
+    std::string now = fixed.empty() ? "" : "const " + type + " " + fixed + "; ";
+    if (!kept.empty()) now += "uniform " + type + " " + kept + ";";
+    else now.pop_back();
+    src.replace(at, end + 1 - at, now);
+    at += now.size();
+  }
+  return src;
+}
+
 class Shader {
 public:
-  Shader(const char *vs, const char *fs) {
-    id_ = glCreateProgram();
+  // cuttable: there are smaller versions of it, see Fit.
+  Shader(const char *vs, const char *fs, bool cuttable = false) : cuttable_(cuttable), vs_(vs), fs_(fs) {
+    id_ = part_[0] = Build(vs, fs, true);
+  }
+  void Use() const { glUseProgram(id_); }
+  // Goes over to the version without the parts that the values set so far leave unused, and gives it all of them.
+  // What is set afterwards goes to that one. To be called once they are all set, before the draws.
+  void Fit() {
+    if (!cuttable_) return;
+    int off = 0;
+    std::string gone;
+    for (int i = 0; i < kParts; i++) {
+      std::string names = kPartSwitches[i];
+      bool idle = true;
+      for (size_t from = 0; from < names.size() && idle; ) {
+        const size_t to = std::min(names.find(' ', from), names.size());
+        const auto it = kept_.find(names.substr(from, to - from));
+        if (it != kept_.end()) for (uint32_t v : it->second.data) idle = idle && !v;
+        from = to + 1;
+      }
+      if (idle) off |= 1 << i, gone += " " + names;
+    }
+    if (!part_[off]) {  // made when it is first needed. Should a driver refuse it, the whole program does the job.
+      part_[off] = Build(vs_.c_str(), Without(fs_, gone).c_str(), false);
+      if (!part_[off]) part_[off] = part_[0];
+    }
+    id_ = part_[off];
+    const int which = id_ == part_[0] ? 0 : off;
+    Use();
+    for (auto &k : kept_) Send(k.first.c_str(), k.second, which);
+  }
+  void Set(const char *n, int v) const { Put(n, kInt, 1, &v, 1); }
+  void Set(const char *n, float v) const { Put(n, kFloat, 1, &v, 1); }
+  void Set(const char *n, float x, float y) const { const float v[2] = { x, y }; Put(n, kVec2, 1, v, 2); }
+  void Set(const char *n, Vec3 v) const { const float a[3] = { v.x, v.y, v.z }; Put(n, kVec3, 1, a, 3); }
+  void Set(const char *n, const float (&v)[4]) const { Put(n, kVec4, 1, v, 4); }
+  void Set1(const char *n, const int *v, int count) const { if (count) Put(n, kInt, count, v, count); }
+  void Set4(const char *n, const float *v, int count) const { if (count) Put(n, kVec4, count, v, count * 4); }
+  void Set3(const char *n, const float *v, int count) const { if (count) Put(n, kVec3, count, v, count * 3); }
+  void Set2(const char *n, const float *v, int count) const { if (count) Put(n, kVec2, count, v, count * 2); }
+  void Set(const char *n, const Mat4 &m) const { Put(n, kMat4, 1, m.m, 16); }
+private:
+  enum Kind { kInt, kFloat, kVec2, kVec3, kVec4, kMat4 };
+  struct Kept {
+    Kind kind;
+    int count;
+    std::vector<uint32_t> data;
+    GLint at[1 << kParts];  // where it is in each version, -2: not asked yet
+  };
+  static void Send(GLint at, Kind kind, int count, const void *v) {
+    const float *f = (const float *)v;
+    switch (kind) {
+      case kInt: glUniform1iv(at, count, (const GLint *)v); break;
+      case kFloat: glUniform1fv(at, count, f); break;
+      case kVec2: glUniform2fv(at, count, f); break;
+      case kVec3: glUniform3fv(at, count, f); break;
+      case kVec4: glUniform4fv(at, count, f); break;
+      case kMat4: glUniformMatrix4fv(at, count, GL_FALSE, f); break;
+    }
+  }
+  void Send(const char *n, Kept &k, int which) const {
+    if (k.at[which] == -2) k.at[which] = glGetUniformLocation(id_, n);
+    if (k.at[which] >= 0) Send(k.at[which], k.kind, k.count, k.data.data());
+  }
+  void Put(const char *n, Kind kind, int count, const void *v, int words) const {
+    if (!cuttable_) { Send(glGetUniformLocation(id_, n), kind, count, v); return; }
+    auto it = kept_.find(n);
+    if (it == kept_.end()) {
+      it = kept_.emplace(n, Kept{}).first;
+      std::fill(it->second.at, it->second.at + (1 << kParts), -2);
+    }
+    Kept &k = it->second;
+    // A shorter list than before leaves the rest of the old one where it was, as the chip does.
+    k.kind = kind, k.count = std::max(count, k.count);
+    if ((int)k.data.size() < words) k.data.resize(words);
+    memcpy(k.data.data(), v, words * 4);
+    int which = 0;
+    while (which < (1 << kParts) - 1 && part_[which] != id_) which++;
+    if (k.at[which] == -2) k.at[which] = glGetUniformLocation(id_, n);
+    if (k.at[which] >= 0) Send(k.at[which], kind, count, v);
+  }
+  static GLuint Build(const char *vs, const char *fs, bool must) {
+    const GLuint id = glCreateProgram();
     for (int i = 0; i < 2; i++) {
       GLuint s = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
       const char *src = i ? fs : vs;
       glShaderSource(s, 1, &src, nullptr);
       glCompileShader(s);
-      Check(s, false);
-      glAttachShader(id_, s);
+      if (must) Check(s, false);
+      glAttachShader(id, s);
       glDeleteShader(s);
     }
-    glLinkProgram(id_);
-    Check(id_, true);
+    glLinkProgram(id);
+    if (must) Check(id, true);
+    GLint ok = 0;
+    glGetProgramiv(id, GL_LINK_STATUS, &ok);
+    if (ok) return id;
+    fprintf(stderr, "hd2d: a smaller shader did not compile, using the whole one\n");
+    glDeleteProgram(id);
+    return 0;
   }
-  void Use() const { glUseProgram(id_); }
-  void Set(const char *n, int v) const { glUniform1i(Loc(n), v); }
-  void Set(const char *n, float v) const { glUniform1f(Loc(n), v); }
-  void Set(const char *n, float x, float y) const { glUniform2f(Loc(n), x, y); }
-  void Set(const char *n, Vec3 v) const { glUniform3f(Loc(n), v.x, v.y, v.z); }
-  void Set(const char *n, const float (&v)[4]) const { glUniform4fv(Loc(n), 1, v); }
-  void Set1(const char *n, const int *v, int count) const { if (count) glUniform1iv(Loc(n), count, v); }
-  void Set4(const char *n, const float *v, int count) const { if (count) glUniform4fv(Loc(n), count, v); }
-  void Set3(const char *n, const float *v, int count) const { if (count) glUniform3fv(Loc(n), count, v); }
-  void Set2(const char *n, const float *v, int count) const { if (count) glUniform2fv(Loc(n), count, v); }
-  void Set(const char *n, const Mat4 &m) const { glUniformMatrix4fv(Loc(n), 1, GL_FALSE, m.m); }
-private:
-  GLint Loc(const char *n) const { return glGetUniformLocation(id_, n); }
   static void Check(GLuint id, bool program) {
     GLint ok = 0;
     char log[2048] = "";
@@ -146,7 +257,10 @@ private:
  public:
   GLuint id() const { return id_; }
  private:
-  GLuint id_;
+  bool cuttable_;
+  std::string vs_, fs_;
+  GLuint id_, part_[1 << kParts] = {};
+  mutable std::map<std::string, Kept, std::less<>> kept_;
 };
 
 GLuint MakeTexture(int filter) {
@@ -754,7 +868,7 @@ void Renderer::Init() {
   ready_ = true;
   start_ = last_ = std::chrono::steady_clock::now();
   shadow_sh_ = new Shader(kShadowVs, kShadowFs);
-  scene_sh_ = new Shader(kSceneVs, kSceneFs);
+  scene_sh_ = new Shader(kSceneVs, kSceneFs, true);
   ao_sh_ = new Shader(kScreenVs, kAoFs);
   smoke_sh_ = new Shader(kScreenVs, kSmokeFs);
   copy_sh_ = new Shader(kScreenVs, "#version 330 core\nin vec2 uv; layout(location=0) out vec4 o; uniform sampler2D uTex; void main() { o = vec4(texture(uTex, uv).rgb, 0); }");
@@ -2183,7 +2297,13 @@ void Renderer::DrawPart(int part, const GLint *first, const GLsizei *count) {
   for (int i = 0; i < 2; i++) {  // the ground and what stands up from it
     const GLint a = first[i], b = a + count[i];
     auto it = std::lower_bound(runs.begin(), runs.end(), a, [](const std::pair<GLint, GLint> &r, GLint at) { return r.second <= at; });
-    for (; it != runs.end() && it->first < b; ++it) from.push_back(std::max(it->first, a)), many.push_back(std::min(it->second, b) - from.back());
+    for (; it != runs.end() && it->first < b; ++it) {
+      const GLint start = std::max(it->first, a), end = std::min(it->second, b);
+      // Runs close to each other go as one, the driver takes long for each. The vertex shader drops what lies between
+      // them (it belongs to another pass), so the picture is the same.
+      if (!from.empty() && start - (from.back() + many.back()) >= 0 && start - (from.back() + many.back()) <= 1500) many.back() = end - from.back();
+      else from.push_back(start), many.push_back(end - start);
+    }
   }
   if (!from.empty()) glMultiDrawArrays(GL_TRIANGLES, from.data(), many.data(), (GLsizei)from.size());
 }
@@ -3050,6 +3170,7 @@ bool Renderer::Draw(GLuint flat_tex, int flat_w, int flat_h, GLuint target, int 
   scene_sh_->Set("uLinkAt", Vec3{ s.focus_x, ground, s.focus_y }), scene_sh_->Set("uReveal", reveal_), scene_sh_->Set("uRoofed", terrain_.HedgeOver(s.focus_x, s.focus_y) != Terrain::kNothing ? 40.0f : 0.0f), scene_sh_->Set("uBelow", s.below && terrain_.UnderBridge(s.focus_x, s.focus_y - 4) ? 1.0f : 0.0f), scene_sh_->Set("uFront", 0.0f);
   SetLamps(*scene_sh_);
   MoveCloak(s, time, dt);
+  scene_sh_->Fit();  // all is set
   DrawGeometry(*scene_sh_);
   if (shades_) {  // then the figures again, they lie over all of them
     shade_sh_->Use(), shade_sh_->Set("uSprites", 1), BindTex(1, sprite_tex_);

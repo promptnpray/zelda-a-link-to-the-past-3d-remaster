@@ -1273,7 +1273,7 @@ void main() {
   c *= uBrightness;
   if (uIris.z >= 0.0 && length((floor((gl_FragCoord.xy - uIris.xy) / hs) + 0.5) * hs) >= uIris.z) c = vec3(0);
   vec2 f = uAspect > uFlatAspect ? vec2((uv.x - 0.5) * uAspect / uFlatAspect + 0.5, uv.y) : vec2(uv.x, (uv.y - 0.5) * uFlatAspect / uAspect + 0.5);
-  vec3 flat2d = all(greaterThan(f, vec2(0))) && all(lessThan(f, vec2(1))) ? (uRefine > 0 && textureSize(uFlat, 0).y < 400 ? refine(uFlat, vec2(f.x, 1.0 - f.y) * vec2(textureSize(uFlat, 0)), vec4(0, 0, textureSize(uFlat, 0))) : texture(uFlat, vec2(f.x, 1.0 - f.y))).rgb : vec3(0);
+  vec3 flat2d = uMix < 1.0 && all(greaterThan(f, vec2(0))) && all(lessThan(f, vec2(1))) ? (uRefine > 0 && textureSize(uFlat, 0).y < 400 ? refine(uFlat, vec2(f.x, 1.0 - f.y) * vec2(textureSize(uFlat, 0)), vec4(0, 0, textureSize(uFlat, 0))) : texture(uFlat, vec2(f.x, 1.0 - f.y))).rgb : vec3(0);
   o = vec4(mix(flat2d, c, uMix), 1);
   ivec2 fps = ivec2(floor(gl_FragCoord.xy / hs)) - 4;  // the frame rate in the lower left corner, whatever happens. It lies below the texts.
   if (fps.x >= 0 && fps.y >= 0 && fps.x < 256 && fps.y < 16) { vec4 t = texelFetch(uHud, ivec2(fps.x, 239 - fps.y), 0); o.rgb = mix(o.rgb, t.rgb, t.a); }
